@@ -1,0 +1,143 @@
+{
+  "decision": "D20（草稿）",
+  "frozen_at": "2026-12-13",
+  "generator_version": "gen-0.2.1",
+  "env_version": "env-0.2.1",
+  "verifier_version": "ver-0.1.6",
+  "tasks_dir": "data/tasks/gen-0.2.1",
+  "definition": {
+    "sampling": "和 test_ood 同一个分支（generator.OOD_SPLITS）：模板 T5/T6，S3 表结构、uV 单位、4–5 个规则版本、3–4 条干扰备注各占一半，40% 的题注入过期句柄，40–60 行。",
+    "seeds": "70000 起，和其他划分的种子段不重叠"
+  },
+  "checks": {
+    "no_duplicates_with_frozen_splits": true,
+    "no_duplicates_with_training_tasks": true,
+    "templates_ood_only": true,
+    "reference_solves_every_task_in_both_orders": true
+  },
+  "dedup_keys_checked_against": {
+    "train_mining": 200,
+    "validation": 50,
+    "test_id": 150,
+    "test_ood": 150,
+    "test_hard": 150,
+    "calib_hard": 50,
+    "data/warmup/dose100.records.jsonl": 100,
+    "data/stage4/B1/records.jsonl": 100,
+    "data/stage4/C1/records.jsonl": 100,
+    "data/stage4/D1/records.jsonl": 100,
+    "data/stage4/B2/records.jsonl": 100,
+    "data/stage4/C2/records.jsonl": 100,
+    "data/stage4/D2/records.jsonl": 100,
+    "data/stage4/B3/records.jsonl": 100,
+    "data/stage4/C3/records.jsonl": 100,
+    "data/stage4/D3/records.jsonl": 100
+  },
+  "splits": {
+    "calib_ood": {
+      "n": 150,
+      "public_sha256": "cebba6d34f07eb7b359ff5b2671eb1bc2a0cdc1ca63b5e9e0d7b78e36493aa9c",
+      "private_sha256": "ba329113089397841e3441a2214ba3d35c6f6ff23ce1b4055fc032db921ab228",
+      "reference_turns": {
+        "8": 40,
+        "9": 57,
+        "11": 23,
+        "12": 30
+      },
+      "knobs": {
+        "family": {
+          "F1": 82,
+          "F2": 68
+        },
+        "template": {
+          "T5": 70,
+          "T6": 80
+        },
+        "schema": {
+          "S1": 36,
+          "S2": 37,
+          "S3": 77
+        },
+        "rule_type": {
+          "R1": 76,
+          "R2": 74
+        },
+        "units": {
+          "all_mV": 23,
+          "mixed": 40,
+          "ood_uv": 87
+        },
+        "n_versions": {
+          "1": 30,
+          "2": 24,
+          "3": 20,
+          "4": 36,
+          "5": 40
+        },
+        "error": {
+          "None": 97,
+          "handle_expired": 53
+        },
+        "distractors": {
+          "0": 30,
+          "1": 26,
+          "2": 24,
+          "3": 40,
+          "4": 30
+        },
+        "number_format": {
+          "plain": 84,
+          "sci": 66
+        }
+      }
+    }
+  },
+  "test_ood_profile_for_comparison": {
+    "family": {
+      "F1": 78,
+      "F2": 72
+    },
+    "template": {
+      "T5": 73,
+      "T6": 77
+    },
+    "schema": {
+      "S1": 43,
+      "S2": 36,
+      "S3": 71
+    },
+    "rule_type": {
+      "R1": 74,
+      "R2": 76
+    },
+    "units": {
+      "all_mV": 45,
+      "mixed": 30,
+      "ood_uv": 75
+    },
+    "n_versions": {
+      "1": 25,
+      "2": 24,
+      "3": 24,
+      "4": 39,
+      "5": 38
+    },
+    "error": {
+      "None": 96,
+      "handle_expired": 54
+    },
+    "distractors": {
+      "0": 23,
+      "1": 20,
+      "2": 23,
+      "3": 52,
+      "4": 32
+    },
+    "number_format": {
+      "plain": 78,
+      "sci": 72
+    }
+  },
+  "use": "只用来挑 D20 的修复臂和定提前停止的步数；test_ood 只在臂定下之后考一次。",
+  "reproducibility": "data/ 不进版本库；el stage6 freeze 重新生成后哈希应与这里一致。"
+}

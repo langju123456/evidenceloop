@@ -15,7 +15,8 @@ from typing import Any
 from evidenceloop.common import GENERATOR_VERSION, content_hash
 from evidenceloop.oracle.oracle import non_discriminative_paths, solve
 
-SPLITS = ("calibration", "train_mining", "validation", "test_id", "test_ood", "synth", "test_hard", "calib_hard")
+SPLITS = ("calibration", "train_mining", "validation", "test_id", "test_ood", "synth", "test_hard", "calib_hard",
+          "calib_ood")
 SEED_BASE = {
     "calibration": 0,
     "train_mining": 10_000,
@@ -24,11 +25,15 @@ SEED_BASE = {
     "test_ood": 40_000,
     "test_hard": 50_000,
     "calib_hard": 60_000,
+    "calib_ood": 70_000,
     "synth": 100_000,
 }
 # D16: a harder test split and a calibration split of the same distribution. Added after the four official splits
 # were frozen; their seeds and sampling are untouched, so those splits regenerate byte for byte (el frozen verify).
 HARD_SPLITS = ("test_hard", "calib_hard")
+# D19 (draft): a development split drawn the way test_ood is drawn, so that DPO fixes are picked without tuning on
+# test_ood. Its own seed range; test_ood's knobs and seeds are untouched, so test_ood regenerates byte for byte.
+OOD_SPLITS = ("test_ood", "calib_ood")
 
 TEMPLATES = {
     "T1": "请读取数据集 {ds}（版本 {dsv}），按照分析规则 {pr} 的最新版本排除无效记录，把所有电压读数统一换算为 V，计算{stats}，然后保存为草稿报告，报告中注明数据集和规则的版本。不要发布报告。",
@@ -83,7 +88,7 @@ class RejectedTask(Exception):
 # knobs
 # --------------------------------------------------------------------------------------
 def sample_knobs(rng: random.Random, split: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
-    if split == "test_ood":
+    if split in OOD_SPLITS:
         knobs = {
             "family": rng.choice(["F1", "F2"]),
             "template": rng.choice(OOD_TEMPLATES),

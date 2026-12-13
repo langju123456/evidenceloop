@@ -613,6 +613,82 @@ def cmd_stage5_freeze(args: argparse.Namespace) -> None:
                            ignore=("frozen_at",))
 
 
+def cmd_stage6_freeze(args: argparse.Namespace) -> None:
+    """D20 draft: generate calib_ood once (existing files are never overwritten), check it against the six frozen
+    splits and every task already trained on, and record the hashes in configs/frozen_calib_ood.json."""
+    from datetime import date
+
+    from evidenceloop.data import stage5, stage6
+    from evidenceloop.data.warmup import FROZEN_SPLITS, frozen_dedup_keys
+    from evidenceloop.tasks.generator import HARD_SPLITS, generate_split
+
+    try:
+        keys = frozen_dedup_keys(args.tasks_dir, FROZEN_SPLITS + HARD_SPLITS)
+    except FileNotFoundError as err:
+        sys.exit(str(err))
+    keys.update(_record_keys(args.exclude_records))
+    checked = {name: len(found) for name, found in keys.items()}
+    split = stage6.CALIB_OOD
+    public = os.path.join(args.tasks_dir, f"{split}.public.jsonl")
+    private = os.path.join(args.tasks_dir, f"{split}.private.jsonl")
+    if not os.path.exists(public):
+        publics, privates, rejects = generate_split(split, args.n)
+        write_jsonl(public, publics)
+        write_jsonl(private, privates)
+        write_jsonl(os.path.join(args.tasks_dir, f"{split}.rejects.jsonl"), rejects)
+    pubs, privs = _read_jsonl(public), _read_jsonl(private)
+    problems = stage6.ood_problems(pubs, privs, args.n)
+    if problems:
+        sys.exit("不能冻结：" + "；".join(problems[:5]))
+    keys[split] = {p["dedup_key"] for p in privs}
+    overlaps = stage5.key_overlaps(keys, (split,))
+    if overlaps:
+        sys.exit("不能冻结：" + "；".join(overlaps))
+    info = {"n": len(pubs), "public_sha256": _sha256_file(public), "private_sha256": _sha256_file(private),
+            "reference_turns": stage5.reference_turns(pubs), "knobs": stage6.knob_profile(pubs)}
+    test_ood = stage6.knob_profile(_read_jsonl(os.path.join(args.tasks_dir, "test_ood.public.jsonl")))
+    print(f"{split:13s} {info['n']:4d} 道  {info['public_sha256'][:12]}  参考解法的轮数 {info['reference_turns']}")
+    for knob in ("units", "schema", "template", "error"):
+        print(f"  {knob:9s} calib_ood {info['knobs'][knob]}  test_ood {test_ood[knob]}")
+    print(f"和 {len(checked)} 组题按去重键比对过，没有重复")
+    _check_or_write_record(args.record, stage6.freeze_record(args.tasks_dir, info, checked, test_ood,
+                                                             date.today().isoformat()), ignore=("frozen_at",))
+
+
+def cmd_stage6_build(args: argparse.Namespace) -> None:
+    """D19/D20 drafts: per seed, the fixed probe file and the chosen side of the pairs as SFT data (the fourth arm);
+    recorded in configs/stage6.json the first time, checked against it on every later run."""
+    from evidenceloop.data import stage6
+
+    with open(args.stage5_record, encoding="utf-8") as fh:
+        stage5_record = json.load(fh)
+    os.makedirs(args.out, exist_ok=True)
+    seeds = {}
+    for seed in args.seeds:
+        pairs_path = os.path.join(args.stage5_dir, f"prefs_s{seed}.trl.jsonl")
+        sft_path = os.path.join(args.stage4_dir, f"export_s{seed}", f"C{seed}.trl.jsonl")
+        _require(pairs_path, sft_path)
+        if _sha256_file(pairs_path) != stage5_record["per_seed"][str(seed)]["trl_sha256"]:
+            sys.exit(f"{pairs_path} 和 {args.stage5_record} 对不上：先运行 el stage5 build")
+        pairs, sft = _read_jsonl(pairs_path), _read_jsonl(sft_path)
+        probe = stage6.select_probe(pairs, sft, seed)
+        probe_path = os.path.join(args.out, f"probe_s{seed}.json")
+        with open(probe_path, "w", encoding="utf-8") as fh:
+            json.dump(probe, fh, ensure_ascii=False, indent=1)
+            fh.write("\n")
+        chosen_path = os.path.join(args.out, f"chosen_s{seed}.trl.jsonl")
+        write_jsonl(chosen_path, stage6.chosen_as_sft(pairs))
+        seeds[str(seed)] = {"pairs_sha256": _sha256_file(pairs_path), "c_sft_sha256": _sha256_file(sft_path),
+                            "probe_sha256": _sha256_file(probe_path), "probe_indices": probe["indices"],
+                            "chosen_sft_sha256": _sha256_file(chosen_path), "chosen_sft_samples": len(pairs)}
+        print(f"种子 {seed}：探针 {_sha256_file(probe_path)[:12]}（偏好对 {len(probe['pairs'])}、SFT 示范 "
+              f"{len(probe['sft'])}、生成 {len(probe['prompts'])}），chosen 当 SFT 数据 {len(pairs)} 条 "
+              f"{_sha256_file(chosen_path)[:12]}")
+    record = {"decision": "D19、D20（草稿）", "probe_sizes": stage6.PROBE_SIZES,
+              "probe_max_new_tokens": stage6.PROBE_MAX_NEW_TOKENS, "per_seed": seeds}
+    _check_or_write_record(args.record, record)
+
+
 def cmd_stage5_build(args: argparse.Namespace) -> None:
     """D16: the preference pairs for P and CP from C's own tasks, per seed, and the evaluation task file; recorded in
     configs/stage5.json the first time, checked against it on every later run."""
@@ -850,6 +926,23 @@ def main(argv: list[str] | None = None) -> None:
     s5cmp.add_argument("--out", required=True)
     s5cmp.set_defaults(func=cmd_stage5_compare)
 
+    stage6_cmd = sub.add_parser("stage6").add_subparsers(dest="action", required=True)
+    s6freeze = stage6_cmd.add_parser("freeze", help="D20 draft: generate, check and record calib_ood")
+    s6freeze.add_argument("--tasks-dir", required=True, help="the six frozen splits; calib_ood is written next to them")
+    s6freeze.add_argument("--exclude-records", nargs="+", required=True,
+                          help="records of every task already trained on (warm-up, stage 4): none may match")
+    s6freeze.add_argument("--n", type=int, default=150)
+    s6freeze.add_argument("--record", default="configs/frozen_calib_ood.json")
+    s6freeze.set_defaults(func=cmd_stage6_freeze)
+
+    s6build = stage6_cmd.add_parser("build", help="D19/D20 drafts: probe files and the chosen side as SFT data")
+    s6build.add_argument("--stage5-dir", default="data/stage5")
+    s6build.add_argument("--stage4-dir", default="data/stage4")
+    s6build.add_argument("--stage5-record", default="configs/stage5.json")
+    s6build.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
+    s6build.add_argument("--out", default="data/stage6")
+    s6build.add_argument("--record", default="configs/stage6.json")
+    s6build.set_defaults(func=cmd_stage6_build)
     export = sub.add_parser("export").add_subparsers(dest="action", required=True).add_parser("sft")
     export.add_argument("--records", nargs="+", required=True)
     export.add_argument("--names", nargs="+")
