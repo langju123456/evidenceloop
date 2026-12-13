@@ -14,9 +14,10 @@
 #             （提前停止臂）。
 #   screen    D20：STAGE6_ARMS 里的每个臂只训种子 1（从 WC1 出发），考 calib_ood，再按 D20 的筛选规则挑一个。
 #   confirm   D20：STAGE6_ARM 指定的臂训种子 1–3（种子 1 已训好就不重训），考 test_ood 和 test_id，出对比报告。
-# STAGE6_ARMS：默认 "lr1e6 lr5e6 nll dpop sftc"（先列便宜的；提前停止臂 stop 在 diagnose 里已经考过，自动加进筛选）。
+# STAGE6_ARMS：这次训练哪些臂，默认全部 "lr1e6 lr5e6 sftc nll dpop"。可以分两次跑（两个会话可以同时开），每次的筛选都
+#   用已经有的全部评测（Input 里恢复的也算），所以最后跑的那一次出完整的筛选表。提前停止臂在 diagnose 里考过，自动加进来。
 # STAGE6_ARM：confirm 用哪个臂；不给就用 screen 的结果（reports/stage6_screen.md 里"挑中"的那一行）。
-# STAGE6_STOP_AFTER_MIN：用了这么多分钟（默认 600）以后不再开始新的训练或评测，先打包；把输出加为 Input 再跑接着来。
+# STAGE6_STOP_AFTER_MIN：用了这么多分钟（默认 240，同 D18）以后不再开始新的训练或评测，先打包；把输出加为 Input 再跑接着来。
 # STAGE6_DRY_RUN=1：没有 GPU 的预演。不装环境、不合并、不训练（只打印命令），用脚本化参考策略代替模型跑评测和报告，
 #   报告写进 reports_dryrun/。参考策略每道题都做对，所以预演里的筛选结果没有意义，只检查脚本本身。
 #   mkdir -p /tmp/s6 && git clone -q . /tmp/s6/evidenceloop
@@ -30,9 +31,10 @@ REPO="$WORK/evidenceloop"
 STATUS="$WORK/STATUS.md"
 ZIP="$WORK/stage6_results.zip"
 DRY_RUN="${STAGE6_DRY_RUN:-0}"
-STOP_AFTER_MIN="${STAGE6_STOP_AFTER_MIN:-600}"
+STOP_AFTER_MIN="${STAGE6_STOP_AFTER_MIN:-240}"
 read -r -a PHASES <<< "${STAGE6_PHASE:-diagnose}"
-read -r -a ARMS <<< "${STAGE6_ARMS:-lr1e6 lr5e6 nll dpop sftc}"
+ALL_ARMS=(lr1e6 lr5e6 sftc nll dpop)  # D20 的顺序：筛选时一样多取先列的
+read -r -a ARMS <<< "${STAGE6_ARMS:-${ALL_ARMS[*]}}"
 ARM="${STAGE6_ARM:-}"
 BASE=Qwen/Qwen3-1.7B
 TASKS=data/tasks/gen-0.2.1
@@ -308,6 +310,7 @@ for phase in "${PHASES[@]}"; do
     ;;
   screen)
     # ---- D20：每个臂只训种子 1，考 calib_ood；再按规则挑一个（先列便宜的，一样多取先列的）
+    eval_row C1cal "$CALIB" "$W" runs/C1/adapter calib_ood  # 基线；diagnose 里考过就直接恢复
     for a in "${ARMS[@]}"; do train_arm "$a" 1; done
     for a in "${ARMS[@]}"; do
       ensure_wc 1 && eval_row "${a}1cal" "$CALIB" runs/WC1/merged "runs/${a}1/adapter" calib_ood
@@ -315,7 +318,7 @@ for phase in "${PHASES[@]}"; do
     drop_wc 1
     ROWS=(--row "C=runs/C1cal_stage6/evals_calib_ood.jsonl")
     for k in "${STOP_STEPS[@]}"; do [ -f "runs/stop${k}_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "stop$k=runs/stop${k}_stage6/evals_calib_ood.jsonl"); done
-    for a in "${ARMS[@]}"; do [ -f "runs/${a}1cal_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "$a=runs/${a}1cal_stage6/evals_calib_ood.jsonl"); done
+    for a in "${ALL_ARMS[@]}"; do [ -f "runs/${a}1cal_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "$a=runs/${a}1cal_stage6/evals_calib_ood.jsonl"); done
     el stage6 screen "${ROWS[@]}" --out "$REPORTS/stage6_screen.md" 2>&1 | tail -n 1 | tee -a "$STATUS"
     [ "${PIPESTATUS[0]}" = 0 ] || note "筛选没有挑中任何臂（或者做不了）：按 D20 不跑三种子"
     ;;

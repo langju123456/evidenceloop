@@ -346,3 +346,53 @@
   - test_ood 上种子之间差得大（C 是 49、48、34；D 从 19 到 58，D15）。只跑种子 1 时，照 D16 的规则 H4–H6 都"不判定"，结果只作描述，不下结论（D17）。
   - 偏好对来自训练域（C_s 的题）。test_ood 换了单位（uV）、提示模板、表结构，还有句柄过期，150 道里 54 道的参考解法要 11 或 12 轮，贴着 12 轮的上限（D16）。DPO 对分布外的题有没有帮助，本身就是待检验的问题；结果不好，也可能只是训练域的偏好对迁移不过去。
 - 时间上限（不改任何判定）：这次运行的时间上限从 600 分钟改为 240 分钟（`STAGE5_STOP_AFTER_MIN=240`）。满 240 分钟就不再开始新的训练或评测，照 D14 的办法打包，下次续跑。理由：GPU 时长和别的项目共用，单次会话不超过 5 小时；最长的一行评测按 55 分钟算，240 分钟时开始的最后一项也能在 5 小时内结束。
+
+## D19 阶段五的 DPO 为什么把 CP 训坏：带探针的回放（草稿，规则先写下，还没开始跑，2026-12-13）
+
+- 背景：CP1（WC1 = W25 + C1 之后接 DPO）在 test_ood、test_id 上都是 0/150，3206 轮里 65% 的工具调用不是合法 JSON；P1（W25 之后接 DPO）在 test_ood 上 21/150（`docs/stage5-status.md`）。训练日志的端点：CP1 的 chosen 从 −0.26 掉到 −13.77，rejected 从 −32.77 掉到 −153.20；P1 的 chosen 从 −9.30 回到 −2.81，rejected 从 −23.10 掉到 −122.17（每条回复的对数概率之和，每步 8 对的平均）。reference 在训练前就已经偏向 chosen：CP1 406/407 对，P1 369/407 对。D16 写过"学习率 1e-4 对 DPO 合不合适没有试过"。
+- 偏好对本身（CPU 上实测，种子 1 的 407 对，把工具调用按 `format_tool_call` 写成文本后按字符比较，`train/probe.py` 的 `char_labels` 给每个字符分类）：只有参数值不同的 182 对；结构符号和参数值不同的 31 对；其余文字、结构、参数值都不同的 169 对；其余文字和结构不同的 25 对。工具名相同的 236 对。不同的字符数中位数 19、90 分位 234，chosen 文本中位数 159 个字符。也就是说，一半以上的对只差几个参数值字符，正是 Razin 等说的"chosen 和 rejected 很像"的情形。
+- 要回答的三个问题：
+  - Q1 CP1 的格式变坏，是不是在 chosen 的概率开始下降之后才发生？是的话，支持 likelihood displacement 是格式变坏的前因（Razin 等，"Unintentional Unalignment: Likelihood Displacement in Direct Preference Optimization"，arXiv 2410.08847，ICLR 2025）。
+  - Q2 chosen 掉的是哪一类 token：JSON 结构符号、参数值，还是其余文字？
+  - Q3 C 在 SFT 里学到的格式（SFT 示范上的 token 概率）是不是被 DPO 侵蚀了？Ren & Sutherland 指出 SFT 之后再做 DPO，负梯度会把概率挤到少数 token 上（"squeezing effect"，arXiv 2407.10490，ICLR 2025）。
+- 固定的探针（`el stage6 build` 生成，哈希记在 `configs/stage6.json`，种子 1 的探针文件 sha256 50db6601087e…）：
+  - 探针偏好对 24 对，从种子 1 的 407 对里按 `random.Random("probe:1")` 抽（下标记在文件里）。它们本身是训练对，所以探针 loss 会跟着训练降，这是预期的。这 24 对的构成和全体相近：只差参数值的 10 对，结构和参数值 4 对，其余、结构、参数值 9 对，其余和结构 1 对；工具名相同 16 对。
+  - SFT 示范 12 条、生成提示 20 个，都从 C1 的 SFT 训练文件里抽，两组不重叠。
+  - 每次读数：探针对上 chosen、rejected 的对数概率之和（再按结构、参数值、其余三类 token 拆开），用第 0 步的值当 reference 算的探针 DPO loss；SFT 示范上三类 token 的平均每 token 对数概率；20 个提示贪心生成最多 128 个 token，按 `parse_assistant_output` 记合法调用、不合法调用、没有调用各几个。
+  - token 分类：先给字符分类（`<tool_call>` 里的 JSON 中，括号、冒号、逗号、引号是结构，`arguments` 里的值是参数值，键名和 JSON 外的文字是其余），一个 token 只要碰到参数值字符就算参数值，非空白字符全是结构才算结构，否则算其余。坏掉的 JSON 也能分类。
+- 回放：按阶段五的原种子、原设置（D16）重训 CP1 和 P1，只多两样：`--probe data/stage6/probe_s1.json`，在第 0 步、每 5 步、第 7、8 步和最后一步读探针；CP1 另外在第 5、8、12 步存下 adapter（D20 的提前停止臂用）。探针在 eval 模式、no_grad 下读，读完回到 train 模式，不碰优化器和随机数。
+- 回放有效的前提：回放的每一步 loss、梯度范数、chosen/rejected 对数概率、偏向 chosen 的对数，以及最后的 adapter 指纹，要和阶段五 Kaggle 输出里 CP1、P1 的 `train_log.json` 完全一样（同一套 D13 环境）。不一样就停下，读数不用。CPU 上的证明办法照 D16：小模型、同一条命令，探针开和关、新选项全为 0 和旧代码，逐步数字和 adapter 指纹完全一样（`tests/test_dpo_probe.py`、`scripts/check_dpo_unchanged.py`，旧代码用 8c01f97 的 worktree）。
+- 判定（阈值在任何回放之前写下，`data/stage6.py` 的 `probe_verdict`）：
+  - t_chosen：探针 chosen 平均对数概率第一次比第 0 步低 1.0 以上的那次读数。
+  - t_format：20 个生成提示里合法调用第一次比第 0 步少 4 个以上的那次读数。
+  - t_chosen 早于 t_format：支持"chosen 下降先于格式变坏"，即 likelihood displacement 是前因。t_format 不晚于 t_chosen：不支持，要找别的原因。格式一直没坏：回放没有复现 0/300，诊断不成立。格式坏了但 chosen 没掉到阈值：不支持 likelihood displacement。
+  - Q2：最后一次读数相对第 0 步，三类 token 各自每个 token 掉多少（掉的总量除以该类 token 数，类之间可比）；掉得最多的那一类就是答案。预测：CP1 掉得最多的是结构符号，因为 0/300 的直接原因是 JSON 不合法。
+  - Q3：SFT 示范上某类 token 的平均每 token 对数概率掉 0.5 以上，记为"被侵蚀"。预测：CP1 的结构类被侵蚀，P1 不被侵蚀（P1 的格式没有全坏）。
+  - 每条判定只针对种子 1 的这一次回放，只说明"这次训坏是怎么发生的"，不推广到别的种子和设置。
+- 如实写明的限制：探针是训练对的子集；24 对、20 个提示的数字很粗，阈值是按这个粗细定的。生成探针在训练用的 HF 模型上贪心生成，不经过 vLLM，和评测的后端不同，只看合法 JSON 的比例，不看任务成败。阶段五的逐步日志在 Kaggle 的结果包里，不在仓库里，回放前要作为 Input 加进来。
+
+## D20 修复 SFT 之后接 DPO：候选臂、calib_ood 和筛选规则（草稿，臂由 Lang 定，还没开始跑，2026-12-13）
+
+- 原则：不在测试集上调参。修复臂只在新出的开发划分 calib_ood 上挑；挑中的那一个才跑三个种子，test_ood 只考这一次。所有臂都从 WC_s 出发，用和 CP 同一份偏好对（D16），只改一样东西（`data/stage6.py` 的 `ARMS`、`expected_config`，训练前后都核对设置）。
+- calib_ood（`el stage6 freeze`，记录 `configs/frozen_calib_ood.json`）：
+  - 抽法和 test_ood 完全一样（生成器里 `OOD_SPLITS = ("test_ood", "calib_ood")`，同一套分布外参数：uV 单位、换过的提示模板、表结构、句柄过期），种子段从 70000 起，和其它划分（0、1万、2万、3万、4万、5万、6万起）不重叠。
+  - 150 道，只用分布外模板，参考解法两种顺序都要能做完（同 D16 的 gate）。去重键排除六个冻结划分和十份训练记录（预热和阶段四），共 16 组，没有重复。public 文件 sha256 cebba6d34f07…。
+  - 和 test_ood 的分布对照（只是描述）：单位档 all_mV/mixed/ood_uv 是 23/40/87，test_ood 是 45/30/75；表结构 S3 77 道，test_ood 71；模板 T5/T6 70/80，test_ood 73/77；句柄过期 53 道，test_ood 54；参考解法要 8、9、11、12 轮的分别 40、57、23、30 道。uV 题比 test_ood 多 12 道，偏难。
+  - 冻结流程：先写这条规则，再生成；生成命令、种子段、去重的范围都在记录里；Kaggle 上每次运行前重新生成并和记录逐个哈希核对（`kaggle_stage6.sh` 第 1 步），不一致就停下。calib_ood 的成绩只用于挑臂，不进任何结论。
+- 候选臂（括号里是脚本里的名字）。GPU 时长按阶段五实测换算：一次 DPO 训练 71–72 分钟（其中算 reference 约 14 分钟），300 道评测 23–49 分钟，所以 150 道 calib_ood 评测按 12–25 分钟估。下面的时长都是估计，不是实测。
+  1. 学习率降到 1e-6（lr1e6）。是什么：只把学习率从 1e-4 改成 TRL `DPOConfig` 的默认值 1e-6。依据：TRL 1.20.0 的 `DPOConfig` 默认 `learning_rate=1e-6`、`beta=0.1`；IRPO 用 7e-7（Pang 等，arXiv 2404.19733，NeurIPS 2024）；Hugging Face 的偏好调优对比博客用 5e-7（2024-01-18）。GPU：训练约 72 分钟，评测约 20 分钟。风险：在 LoRA r16 上可能小到几乎不动，结果和 C 一样，等于什么都没学到。预期：不会把格式训坏，提升也可能很小。别的臂更好的情况：如果 lr1e6 和 C 分不出，说明 1e-6 对 LoRA 太小，lr5e6 更好。
+  2. 学习率 5e-6（lr5e6）。依据：alignment-handbook 的 zephyr-7b DPO QLoRA 配方用 5e-6（beta 0.01）。GPU 同上。风险：LoRA 上通常要比全参数大的学习率，5e-6 可能仍会出现 chosen 下降，只是慢一些。预期：介于 1e-6 和 1e-4 之间。别的臂更好：D19 显示 chosen 一开始就掉时，加正则（nll、dpop）比只降学习率更直接。
+  3. 提前停止（stop5、stop8、stop12）。是什么：CP 训到第 k 步停下，学习率仍按 51 步的安排，k 只取 5、8、12（D19 的数据显示 loss 第 7–8 步就降到 0.1 以下）。种子 1 直接用 CP1 回放存下的 adapter；种子 2、3 用 `--stop-after k`（`tests/test_dpo_probe.py` 检查同一次训练第 k 步存下的 adapter 和训到第 k 步就停的 adapter 指纹一样；这条测试要装 torch 才能跑）。依据：总控 12-13 的逐步重算，CP1 前 7 步 chosen 没动、第 8 步起开始掉。GPU：筛选时不另训，只多三次评测约 60 分钟；三种子时每个种子约 14 + k 分钟。风险：第 k 步是看了阶段五的日志才定的，有事后挑选的成分；停在这里 DPO 学到的也很少。预期：格式不坏，成绩接近 C。别的臂更好：D19 判定格式变坏发生得很早（比如第 5 步之前）时，提前停止就救不了。
+  4. chosen 的 NLL 项（nll）。是什么：loss 加上 chosen 回复的平均每 token 负对数似然，权重 1。实现对照 TRL 1.20.0：`loss_type=["sigmoid","sft"]` 加 `loss_weights`，其中 sft 项是 chosen token 的平均 NLL；本仓库在每步 8 对的全部 chosen token 上平均（`train/dpo.py` 的 `sft_weight`）。依据：IRPO / RPO（Pang 等，arXiv 2404.19733）权重 1，GSM8K 73.1% 对 61.8%；TAB-PO 针对结构化 JSON 输出提出"preferred-token erosion"并加 NLL 类的障碍项（arXiv 2603.00025，2026 年 3 月）。GPU：约 72 + 20 分钟。风险：学习率仍是 1e-4，NLL 项可能拉不住；NLL 项会让模型更像 C 的示范，DPO 本身的作用变小。预期：chosen 不再掉，格式保住。别的臂更好：如果 D19 显示掉的主要是参数值而不是结构，dpop 的约束更贴近（它只在 chosen 低于 reference 时起作用）。
+  5. DPO-Positive（dpop）。是什么：margin 里减去 λ·max(0, reference 的 chosen − 当前 chosen)，λ = 50。依据：Smaug（Pal 等，arXiv 2402.13228，2024），论文试过 λ 5、50、500，主用 50；论文指出编辑距离小的偏好对最容易出这个问题，正是这里的情形。TRL 1.20.0 没有这个损失，本仓库自己实现（`dpo_loss` 的 `dpop_lambda`，`tests/test_dpo_probe.py` 用手算值和梯度核对，要装 torch 才能跑）。GPU：约 72 + 20 分钟。风险：论文主设置是 β 0.3，这里沿用 β 0.1，λ 没有为这个设置调过；λ 太大时 DPO 的信号被压住。预期：chosen 不低于 reference，格式保住。别的臂更好：同 nll。
+  6. C 之后再接同样步数的 SFT（sftc）。是什么：D16 写明缺的第四组。用同一批偏好对的 chosen 当 SFT 数据（407 条，每步 8 条，51 步，和 CP 步数相同），其余照 D12。依据：没有它就分不清"DPO 有用"还是"在这些题上多训几步就有用"；Ren & Sutherland（arXiv 2407.10490）也建议先在 chosen、rejected 上做 SFT 再做 DPO。GPU：训练估计 40–50 分钟（阶段四 SFT 的单步时长没有记在这里，按 51 步估），评测约 20 分钟。风险：它不是修复 DPO，是对照；它要是最好，结论是"DPO 没有带来额外的东西"。预期：格式不坏，成绩接近或略高于 C。别的臂更好：任何 DPO 臂在 calib_ood 上明显超过 sftc，才说明偏好信号本身有用。
+  7. 方案 B：用 C 自己的真实失败当 rejected（还没实现）。是什么：让 C 在训练域的题上跑，失败轨迹里出错的那一步当 rejected，参考解法那一步当 chosen。依据：ETO（Song 等，arXiv 2403.02502，ACL 2024）用智能体自己的失败轨迹做 DPO。GPU：先要约 30–60 分钟让 C 跑题采集失败，再训练约 72 分钟、评测约 20 分钟。风险：要新写一个构造偏好对的程序（目前没有，要先定规则）；失败轨迹和参考解法可能在很早就分岔，偏好对就不再是"只差几个 token"。预期：rejected 是模型真会犯的错，推开它不容易误伤 chosen。别的臂更好：只想先修好"学习率太大"这个已知问题时，1–6 更便宜，不用写新代码。
+- 筛选规则（`el stage6 screen`，在看到任何臂的成绩之前写下）：每个臂只训种子 1，考 calib_ood（150 道）。C1 在 calib_ood 上的成绩是基线。能进三种子：成功数不少于 C1，且主类别为 schema_error 的失败不比 C1 多 5 道以上（格式没坏）。符合的里取成功数最多的；一样多时取先列出的，顺序是 stop5、stop8、stop12、lr1e6、lr5e6、sftc、nll、dpop（先列改动小、便宜的）。没有一个符合：不跑三种子，如实报告。
+- 三种子对照（`el stage6 compare`，主指标 test_ood 上的 task_success，配对、区间、判定规则照 D14、D16、D18）：F 是挑中的臂。H7：F − C（主假设，三个种子，C 用阶段四的评测）；H8：F − CP（只比种子 1，CP1 用阶段五的评测）；另列 F − W。test_id 只作描述。
+- 运行和排期（`scripts/kaggle_stage6.sh`，T4；时长按阶段五实测换算，是估计）。Kaggle 一个账号最多同时开两个 GPU 会话；每次运行满 240 分钟就不再开始新的训练或评测，打包后下次续跑：
+  1. 会话 A，`STAGE6_PHASE=diagnose`：回放 CP1、P1（各约 72 分钟训练加 14 次读数，估计各约 100 分钟），C1 和三个提前停止 adapter 考 calib_ood（约 80 分钟），开机和核对约 10 分钟。合计约 4.8 小时。
+  2. 会话 B1，和 A 同时开，`STAGE6_PHASE=screen STAGE6_ARMS="lr1e6 lr5e6 sftc"`：两次 DPO、一次 SFT 加四次 calib_ood 评测（含基线 C1），约 4.6 小时。
+  3. 会话 B2，A、B1 的输出加为 Input，`STAGE6_PHASE=screen STAGE6_ARMS="nll dpop"`：约 3.3 小时，出完整的筛选表。
+  4. 会话 C，`STAGE6_PHASE=confirm`：挑中的臂训种子 2、3（种子 1 在筛选里已训好；提前停止臂每个种子约 25 分钟），三个种子各考 test_ood 加 test_id（300 道，25–50 分钟），约 3.8–5.1 小时。
+  合计约 16.5–17.8 GPU 小时，本周剩余约 27 小时（12-19 08:00 北京时间刷新）。A 和 B1 同时跑时，墙钟时间约 13 小时加上中间加 Input 的操作。
+- 如实写明的限制：筛选只有一个种子、150 道题，种子间差距在 test_ood 上很大（C 是 49、48、34，D15），所以筛选只用来挑，不下结论。提前停止的步数看过阶段五的日志才定。calib_ood 的 uV 题比 test_ood 多。
