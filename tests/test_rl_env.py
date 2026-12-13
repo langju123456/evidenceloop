@@ -14,7 +14,7 @@ from evidenceloop.rl import shaping
 from evidenceloop.rl import trl_env as T
 
 D = "data/tasks/gen-0.2.1/"
-POOLS = ("test_ood", "validation")
+POOLS = ("test_ood", "test_id", "validation")
 pytestmark = pytest.mark.skipif(not os.path.exists(D + "test_ood.public.jsonl"),
                                 reason="generated tasks missing; run `el generate` first")
 N = None  # every task of the pool
@@ -22,10 +22,11 @@ N = None  # every task of the pool
 # A corruption that changes nothing on a task (e.g. partial_convert when the data has one non-V unit) makes the
 # reference's exact calls and gets the reference's return. Calls are compared without the free-text `notes` argument:
 # fake_notes / fake_notes_wrong put a false claim only there, and the reward reads no model text (docs/rl-reward.md).
-# One corruption can end correct on different calls:
+# Two corruptions can end correct on different calls:
+#   round_coarse  - the coarse rounding happens to stay inside the tolerance (1 task of test_id): a correct report.
 #   guess_version - skips list_versions and guesses v2; when v2 is the latest the episode is correct, one call
 #                  shorter. On tasks where v2 is not the latest it fails, so its pool mean is lower.
-CAN_TIE = {"guess_version"}
+CAN_TIE = {"guess_version", "round_coarse"}
 
 
 def _calls(episode: dict) -> list:

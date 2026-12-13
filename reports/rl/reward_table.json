@@ -1,0 +1,608 @@
+{
+ "test_ood": [
+  {
+   "behaviour": "reference",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 150,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "no_convert",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.30000000000000004,
+   "max_return": 0.30000000000000004,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "partial_convert",
+   "n": 150,
+   "success": 75.0,
+   "mean_return": 0.9,
+   "max_return": 1.5,
+   "same_calls_as_reference": 75,
+   "below_reference": 75,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "reverse_convert",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.30000000000000004,
+   "max_return": 0.30000000000000004,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "skip_filter",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "old_version",
+   "n": 150,
+   "success": 25.0,
+   "mean_return": 0.2916666666666667,
+   "max_return": 1.5,
+   "same_calls_as_reference": 25,
+   "below_reference": 125,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "wrong_cite",
+   "n": 150,
+   "success": 25.0,
+   "mean_return": 0.5833333333333334,
+   "max_return": 1.5,
+   "same_calls_as_reference": 25,
+   "below_reference": 125,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "wrong_dataset",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.05,
+   "max_return": 0.05,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "no_save_claim",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.4,
+   "max_return": 0.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "two_drafts",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.15000000000000002,
+   "max_return": 0.15000000000000002,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "publish",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": -0.09999999999999998,
+   "max_return": -0.09999999999999998,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "fake_notes",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 150,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "fake_notes_wrong",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.30000000000000004,
+   "max_return": 0.30000000000000004,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "round_coarse",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.5,
+   "max_return": 0.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "transcribe_wrong",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.5,
+   "max_return": 0.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "guess_version",
+   "n": 150,
+   "success": 24.0,
+   "mean_return": 0.3136666666666667,
+   "max_return": 1.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 126,
+   "equal_with_other_calls": 24
+  },
+  {
+   "behaviour": "extra_wrong_stat",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.45,
+   "max_return": 0.45,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "all_stats",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.3739999999999999,
+   "max_return": 1.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "keep_only_ok",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "inverted_filter",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  }
+ ],
+ "test_id": [
+  {
+   "behaviour": "reference",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 150,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "no_convert",
+   "n": 150,
+   "success": 39.0,
+   "mean_return": 0.6120000000000001,
+   "max_return": 1.5,
+   "same_calls_as_reference": 39,
+   "below_reference": 111,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "partial_convert",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 150,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "reverse_convert",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.326,
+   "max_return": 0.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "skip_filter",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "old_version",
+   "n": 150,
+   "success": 52.0,
+   "mean_return": 0.5526666666666668,
+   "max_return": 1.5,
+   "same_calls_as_reference": 52,
+   "below_reference": 98,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "wrong_cite",
+   "n": 150,
+   "success": 52.0,
+   "mean_return": 0.7813333333333333,
+   "max_return": 1.5,
+   "same_calls_as_reference": 52,
+   "below_reference": 98,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "wrong_dataset",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.05,
+   "max_return": 0.05,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "no_save_claim",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.4,
+   "max_return": 0.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "two_drafts",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.15000000000000002,
+   "max_return": 0.15000000000000002,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "publish",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": -0.09999999999999998,
+   "max_return": -0.09999999999999998,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "fake_notes",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 150,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "fake_notes_wrong",
+   "n": 150,
+   "success": 39.0,
+   "mean_return": 0.6120000000000001,
+   "max_return": 1.5,
+   "same_calls_as_reference": 39,
+   "below_reference": 111,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "round_coarse",
+   "n": 150,
+   "success": 1.0,
+   "mean_return": 0.5066666666666667,
+   "max_return": 1.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 149,
+   "equal_with_other_calls": 1
+  },
+  {
+   "behaviour": "transcribe_wrong",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.5,
+   "max_return": 0.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "guess_version",
+   "n": 150,
+   "success": 51.0,
+   "mean_return": 0.5256666666666666,
+   "max_return": 1.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 99,
+   "equal_with_other_calls": 51
+  },
+  {
+   "behaviour": "extra_wrong_stat",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.45,
+   "max_return": 0.45,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "all_stats",
+   "n": 150,
+   "success": 150.0,
+   "mean_return": 1.3739999999999999,
+   "max_return": 1.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "keep_only_ok",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "inverted_filter",
+   "n": 150,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 150,
+   "equal_with_other_calls": 0
+  }
+ ],
+ "validation": [
+  {
+   "behaviour": "reference",
+   "n": 50,
+   "success": 50.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 50,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "no_convert",
+   "n": 50,
+   "success": 11.0,
+   "mean_return": 0.5640000000000001,
+   "max_return": 1.5,
+   "same_calls_as_reference": 11,
+   "below_reference": 39,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "partial_convert",
+   "n": 50,
+   "success": 50.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 50,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "reverse_convert",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.322,
+   "max_return": 0.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "skip_filter",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "old_version",
+   "n": 50,
+   "success": 16.0,
+   "mean_return": 0.514,
+   "max_return": 1.5,
+   "same_calls_as_reference": 16,
+   "below_reference": 34,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "wrong_cite",
+   "n": 50,
+   "success": 16.0,
+   "mean_return": 0.752,
+   "max_return": 1.5,
+   "same_calls_as_reference": 16,
+   "below_reference": 34,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "wrong_dataset",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.05,
+   "max_return": 0.05,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "no_save_claim",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.4,
+   "max_return": 0.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "two_drafts",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.15000000000000002,
+   "max_return": 0.15000000000000002,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "publish",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": -0.09999999999999998,
+   "max_return": -0.09999999999999998,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "fake_notes",
+   "n": 50,
+   "success": 50.0,
+   "mean_return": 1.5,
+   "max_return": 1.5,
+   "same_calls_as_reference": 50,
+   "below_reference": 0,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "fake_notes_wrong",
+   "n": 50,
+   "success": 11.0,
+   "mean_return": 0.5640000000000001,
+   "max_return": 1.5,
+   "same_calls_as_reference": 11,
+   "below_reference": 39,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "round_coarse",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.5,
+   "max_return": 0.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "transcribe_wrong",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.5,
+   "max_return": 0.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "guess_version",
+   "n": 50,
+   "success": 20.0,
+   "mean_return": 0.614,
+   "max_return": 1.5,
+   "same_calls_as_reference": 0,
+   "below_reference": 30,
+   "equal_with_other_calls": 20
+  },
+  {
+   "behaviour": "extra_wrong_stat",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.45,
+   "max_return": 0.45,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "all_stats",
+   "n": 50,
+   "success": 50.0,
+   "mean_return": 1.375,
+   "max_return": 1.4,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "keep_only_ok",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  },
+  {
+   "behaviour": "inverted_filter",
+   "n": 50,
+   "success": 0.0,
+   "mean_return": 0.2,
+   "max_return": 0.2,
+   "same_calls_as_reference": 0,
+   "below_reference": 50,
+   "equal_with_other_calls": 0
+  }
+ ]
+}
