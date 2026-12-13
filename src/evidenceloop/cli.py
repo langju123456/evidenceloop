@@ -689,6 +689,53 @@ def cmd_stage6_build(args: argparse.Namespace) -> None:
     _check_or_write_record(args.record, record)
 
 
+def cmd_stage6_screen(args: argparse.Namespace) -> None:
+    """D20 draft: the screening rule on calib_ood. Exit 0 with a pick, 3 without one."""
+    from evidenceloop.data import stage6
+
+    rows = {}
+    for spec in args.row:
+        name, _, path = spec.partition("=")
+        _require(path)
+        rows[name] = _read_jsonl(path)
+    try:
+        result = stage6.screen(rows, args.baseline)
+    except ValueError as err:
+        sys.exit(f"不能筛选：{err}")
+    text = stage6.render_screen(result)
+    print(text)
+    if args.out:
+        _write_text(args.out, text)
+    if not result["pick"]:
+        sys.exit(3)
+
+
+def cmd_stage6_probe_report(args: argparse.Namespace) -> None:
+    """D19 draft: the probe readings of the replays and the verdicts written down in D19."""
+    from evidenceloop.data import stage6
+
+    verdicts = {}
+    for spec in args.log:
+        name, _, path = spec.partition("=")
+        _require(path)
+        try:
+            verdicts[name] = stage6.probe_verdict(json.load(open(path, encoding="utf-8")))
+        except ValueError as err:
+            sys.exit(f"{path}：{err}")
+    text = stage6.render_probe(verdicts)
+    _write_text(args.out, text)
+    print(text)
+
+
+def cmd_stage6_compare(args: argparse.Namespace) -> None:
+    from evidenceloop.report.compare import STAGE6, render
+
+    expected = args.expected_n or FREEZE_SIZES[args.split]
+    text = render(args.split, _rows(args.row), expected, args.title, args.resamples, design=STAGE6)
+    _write_text(args.out, text)
+    print(text)
+
+
 def cmd_stage5_build(args: argparse.Namespace) -> None:
     """D16: the preference pairs for P and CP from C's own tasks, per seed, and the evaluation task file; recorded in
     configs/stage5.json the first time, checked against it on every later run."""
@@ -943,6 +990,23 @@ def main(argv: list[str] | None = None) -> None:
     s6build.add_argument("--out", default="data/stage6")
     s6build.add_argument("--record", default="configs/stage6.json")
     s6build.set_defaults(func=cmd_stage6_build)
+    s6screen = stage6_cmd.add_parser("screen", help="D20 draft: pick a fix arm on calib_ood")
+    s6screen.add_argument("--row", action="append", required=True, help="NAME=evals.jsonl, one seed each; C is the baseline")
+    s6screen.add_argument("--baseline", default="C")
+    s6screen.add_argument("--out")
+    s6screen.set_defaults(func=cmd_stage6_screen)
+    s6probe = stage6_cmd.add_parser("probe-report", help="D19 draft: probe readings of the replays and their verdicts")
+    s6probe.add_argument("--log", action="append", required=True, help="NAME=train_log.json of a replay with probes")
+    s6probe.add_argument("--out", required=True)
+    s6probe.set_defaults(func=cmd_stage6_probe_report)
+    s6cmp = stage6_cmd.add_parser("compare", help="D20 draft: the fix arm against C and CP, paired by seed")
+    s6cmp.add_argument("--split", required=True, choices=["test_ood", "test_id"])
+    s6cmp.add_argument("--row", action="append", required=True, help="ARM=evals.jsonl or ARM:SEED=evals.jsonl")
+    s6cmp.add_argument("--expected-n", type=int, default=0)
+    s6cmp.add_argument("--resamples", type=int, default=10_000)
+    s6cmp.add_argument("--title")
+    s6cmp.add_argument("--out", required=True)
+    s6cmp.set_defaults(func=cmd_stage6_compare)
     export = sub.add_parser("export").add_subparsers(dest="action", required=True).add_parser("sft")
     export.add_argument("--records", nargs="+", required=True)
     export.add_argument("--names", nargs="+")

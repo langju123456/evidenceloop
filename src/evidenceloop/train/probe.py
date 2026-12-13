@@ -166,7 +166,7 @@ def file_sha256(path: str) -> str:
 class Probe:
     """The prepared probe sets for one tokenizer, and the readings taken during a run."""
 
-    def __init__(self, tokenizer: Any, path: str, max_len: int, max_new_tokens: int | None = None):
+    def __init__(self, tokenizer: Any, path: str, max_len: int, max_new_tokens: int | None = None, gen_batch: int = 4):
         from evidenceloop.train.dpo import prepare_pairs
         from evidenceloop.train.sft import _render, prepare
 
@@ -174,7 +174,8 @@ class Probe:
             spec = json.load(fh)
         self.path, self.sha256 = path, file_sha256(path)
         self.tokenizer = tokenizer
-        self.max_new_tokens = max_new_tokens or spec.get("max_new_tokens", 160)
+        self.max_new_tokens = max_new_tokens or spec.get("max_new_tokens", 128)
+        self.gen_batch = gen_batch  # 4 histories of ~3000 tokens: a KV cache well inside a T4 beside training
         self.pairs, skipped_pairs = prepare_pairs(tokenizer, spec["pairs"], max_len)
         self.sft, skipped_sft = prepare(tokenizer, spec["sft"], max_len)
         if skipped_pairs or skipped_sft:
@@ -191,7 +192,7 @@ class Probe:
         def count(examples: list[dict[str, Any]]) -> dict[str, int]:
             return {c: sum(e["classes"].count(c) for e in examples) for c in CLASSES}
         return {"file": self.path, "sha256": self.sha256, "pairs": len(self.pairs), "sft": len(self.sft),
-                "prompts": len(self.prompts), "max_new_tokens": self.max_new_tokens,
+                "prompts": len(self.prompts), "max_new_tokens": self.max_new_tokens, "gen_batch": self.gen_batch,
                 "tokens_by_class": {"chosen": count([e["chosen"] for e in self.pairs]),
                                     "rejected": count([e["rejected"] for e in self.pairs]),
                                     "sft": count(self.sft)}}
@@ -230,11 +231,19 @@ class Probe:
                     sft_sum[c] += lp
                     sft_n[c] += 1
             statuses = []
-            for ids in self.prompts:
-                out = model.generate(input_ids=torch.tensor([ids], device=device), max_new_tokens=self.max_new_tokens,
-                                     do_sample=False, pad_token_id=self.tokenizer.eos_token_id)
-                text = self.tokenizer.decode(out[0, len(ids):], skip_special_tokens=False)
-                statuses.append(tool_call_status(text.split("<|im_end|>")[0]))
+            pad = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.tokenizer.eos_token_id
+            for b in range(0, len(self.prompts), self.gen_batch):
+                batch = self.prompts[b:b + self.gen_batch]
+                width = max(len(ids) for ids in batch)
+                # left padding, so every prompt ends where generation starts
+                ids = torch.tensor([[pad] * (width - len(x)) + x for x in batch], device=device)
+                mask = torch.tensor([[0] * (width - len(x)) + [1] * len(x) for x in batch], device=device)
+                with torch.autocast(device_type=device, dtype=torch.float16, enabled=use_fp16):
+                    out = model.generate(input_ids=ids, attention_mask=mask, max_new_tokens=self.max_new_tokens,
+                                         do_sample=False, pad_token_id=pad)
+                for row in out[:, width:]:
+                    text = self.tokenizer.decode(row, skip_special_tokens=False)
+                    statuses.append(tool_call_status(text.split("<|im_end|>")[0]))
         model.train(was_training)
         n = len(self.pairs)
         reading = {

@@ -86,6 +86,22 @@ STAGE5_OOD = replace(
     arms_note=STAGE5.arms_note + "W 和 C 在 test_ood、test_id 上用的是阶段四的评测（D18）。",
 )
 STAGE5_DESIGNS = {"test_hard": STAGE5, "test_ood": STAGE5_OOD}
+# D20 (draft): F is the fix arm picked on calib_ood, three seeds from WC_s; the verdict is read once, on test_ood.
+STAGE6 = Design(
+    title="阶段六：{split} 上的对比（D20 草稿）",
+    primary_split="test_ood",
+    primary_note="主指标是 test_ood 上的 task_success；修复臂只在 calib_ood 上挑过，test_ood 只考这一次。",
+    rule="D20（草稿），规则同 D14、D16、D18",
+    arms_note="W = W25；C 是阶段四的 LoRA（只做 SFT）；CP 是阶段五的 SFT 之后接 DPO（只有种子 1）；"
+              "F 是 D20 在 calib_ood 上挑中的修复臂，从 WC_s 出发，用和 CP 同一份偏好对；数字是种子。"
+              "W 和 C 在 test_ood、test_id 上用阶段四的评测。",
+    comparisons=(
+        ("H7（主假设）", "F", "C", "修好的 SFT 之后接 DPO vs 只做 SFT"),
+        ("H8", "F", "CP", "修好的 vs 阶段五原来的 CP（只比种子 1）"),
+        ("相对 W", "F", "W", "F 相对起点 W 的提升"),
+    ),
+    arm_order=("W", "C", "CP", "F"),
+)
 
 
 def run_problems(evals: list[dict[str, Any]], split: str, expected_n: int) -> list[str]:

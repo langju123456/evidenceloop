@@ -3,6 +3,8 @@ token classes of tool-call replies; the probe sets; the chosen side as SFT data.
 import json
 import random
 
+import pytest
+
 from evidenceloop.data import stage6
 from evidenceloop.tasks.generator import OOD_TEMPLATES, SEED_BASE, generate_task, sample_knobs
 from evidenceloop.train.probe import char_labels, tool_call_status
@@ -85,3 +87,67 @@ def test_chosen_as_sft_keeps_the_prompt_and_the_good_reply():
     sft = stage6.chosen_as_sft(pairs)
     assert [s["prompt"] for s in sft] == [p["prompt"] for p in pairs]
     assert [s["completion"] for s in sft] == [p["chosen"] for p in pairs] and all(s["tools"] == [] for s in sft)
+
+
+def _evals(n_success, n_schema, n=150):
+    out = []
+    for i in range(n):
+        ok = i < n_success
+        failure = None if ok else {"primary": "schema_error" if i < n_success + n_schema else "dependency_error"}
+        out.append({"task_id": f"t{i}", "task_success": ok, "failure": failure})
+    return out
+
+
+def test_screen_needs_c_level_success_and_an_unbroken_format():
+    rows = {"C": _evals(40, 2), "lr1e6": _evals(45, 3), "nll": _evals(52, 30), "dpop": _evals(39, 0),
+            "sftc": _evals(45, 7)}
+    result = stage6.screen(rows)
+    assert result["eligible"] == ["lr1e6", "sftc"], "nll broke the format, dpop is below C"
+    assert result["pick"] == "lr1e6", "a tie goes to the arm listed first"
+    assert stage6.screen({"C": _evals(40, 2), "x": _evals(39, 2)})["pick"] is None
+    assert "没有一行符合" in stage6.render_screen(stage6.screen({"C": _evals(40, 2), "x": _evals(39, 2)}))
+    with pytest.raises(ValueError):
+        stage6.screen({"C": _evals(40, 2), "x": _evals(40, 2, n=100)})
+
+
+def test_arm_settings_differ_from_d16_in_one_thing():
+    from evidenceloop.data import stage4, stage5
+
+    for arm, spec in stage6.ARMS.items():
+        if spec["kind"] == "checkpoint":
+            continue
+        base = stage4.D12_TRAINING if spec["kind"] == "sft" else stage5.D16_TRAINING
+        cfg = stage6.expected_config(arm, 1)
+        changed = {k for k in cfg if k in base and cfg[k] != base[k]} | (set(spec["overrides"]) - set(base))
+        assert changed == set(spec["overrides"]), arm
+    log = {"loss": "dpo", "adapter_fingerprint": "a", "data_sha256": "d", "base_fingerprint": "b",
+           "config": dict(stage6.expected_config("nll", 1), probe_every=5, probe_steps=[])}
+    assert stage6.training_problems("nll", log, "d", "b", 1, "a") == []
+    assert stage6.training_problems("dpop", log, "d", "b", 1, "a"), "nll's run is not dpop's"
+    assert stage6.training_problems("nll", log, "d", "b", 2, "a"), "another seed"
+
+
+def _reading(step, chosen, valid, sft_structure=-0.1):
+    by_class = {"structure": chosen * 0.5, "value": chosen * 0.3, "other": chosen * 0.2, "all": chosen}
+    return {"step": step, "loss": 0.69, "logp_chosen": by_class, "logp_rejected": dict(by_class),
+            "sft_logp_per_token": {"structure": sft_structure, "value": -0.5, "other": -0.3},
+            "generation": {"valid_call": valid, "invalid_call": 20 - valid, "no_call": 0}}
+
+
+def _log(readings):
+    return {"probe": {"pairs": 24, "tokens_by_class": {"chosen": {"structure": 600, "value": 500, "other": 400}},
+                      "readings": readings}}
+
+
+def test_the_d19_verdict_follows_the_written_thresholds():
+    from evidenceloop.data import stage6
+
+    first = stage6.probe_verdict(_log([_reading(0, -5, 20), _reading(5, -5.9, 20), _reading(8, -6.5, 19),
+                                       _reading(12, -9, 15, sft_structure=-0.7)]))
+    assert (first["t_chosen"], first["t_format"], first["order"]) == (8, 12, "chosen_first")
+    assert first["worst"] == "structure" and first["sft_eroded"] == ["structure"]
+    same = stage6.probe_verdict(_log([_reading(0, -5, 20), _reading(8, -6.5, 16)]))
+    assert same["order"] == "format_first"
+    assert stage6.probe_verdict(_log([_reading(0, -5, 20), _reading(8, -9, 18)]))["order"] == "no_break"
+    assert stage6.probe_verdict(_log([_reading(0, -5, 20), _reading(8, -5.5, 10)]))["order"] == "no_drop"
+    assert "chosen_first" not in stage6.render_probe({"CP1": first})  # the report says it in words

@@ -20,6 +20,7 @@ from evidenceloop.harness.scripted import ScriptedBackend
 from evidenceloop.tasks.generator import OOD_TEMPLATES
 
 from . import prefs
+from ..train.probe import CLASSES
 
 CALIB_OOD = "calib_ood"
 CALIB_OOD_SIZE = 150  # as test_ood: the same sampling noise per arm, about 20 minutes of T4 per evaluation
@@ -113,3 +114,166 @@ def chosen_as_sft(pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     run. Training on it from WC with 8 samples per step gives as many steps as CP, on the same prompts and the
     same good replies, without the push away from the rejected ones."""
     return [{"prompt": p["prompt"], "completion": p["chosen"], "tools": p["tools"]} for p in pairs]
+
+
+# ---- D20 draft: the candidate arms, how each is trained and checked, and the screening rule on calib_ood --------
+
+# Every arm starts from WC_s (W25 with C_s merged in) and uses CP's pairs, so it differs from CP in one thing only.
+# "kind" says which trainer; "overrides" what differs from D16's settings (D12's for the SFT arm). The early-stopping
+# arm trains nothing: it evaluates the adapters the CP replay keeps at STOP_STEPS. On-policy rejected replies (plan B)
+# need C's own rollouts and a new pair builder that is not written (D20 lists it for a decision).
+ARMS = {
+    "lr1e6": {"kind": "dpo", "overrides": {"lr": 1e-6}, "what": "学习率 1e-6（TRL DPOConfig 的默认值）"},
+    "lr5e6": {"kind": "dpo", "overrides": {"lr": 5e-6}, "what": "学习率 5e-6"},
+    "stop": {"kind": "checkpoint", "overrides": {}, "what": "CP 回放中途存下的 adapter（第 5、8、12 步）"},
+    "nll": {"kind": "dpo", "overrides": {"sft_weight": 1.0}, "what": "DPO 加 chosen 的 NLL 项，权重 1"},
+    "dpop": {"kind": "dpo", "overrides": {"dpop_lambda": 50.0}, "what": "DPO-Positive，λ = 50"},
+    "sftc": {"kind": "sft", "overrides": {"grad_accum": 8}, "what": "C 之后只用 chosen 再做同样步数的 SFT"},
+}
+STOP_STEPS = (5, 8, 12)
+SCHEMA_SLACK = 5  # tasks: a screened arm may lose at most this many more to schema_error than C on calib_ood
+
+
+def expected_config(arm: str, seed: int) -> dict[str, Any]:
+    from . import stage4, stage5
+
+    spec = ARMS[arm]
+    if spec["kind"] == "sft":
+        return dict(stage4.D12_TRAINING, seed=seed, **spec["overrides"])
+    off = {"probe": None, "save_steps": [], "sft_weight": 0.0, "dpop_lambda": 0.0}
+    return dict(stage5.D16_TRAINING, seed=seed, **{**off, **spec["overrides"]})
+
+
+def training_problems(arm: str, log: dict[str, Any], data_sha256: str, base_fingerprint: str | None, seed: int,
+                      adapter_fingerprint: str | None) -> list[str]:
+    """Whether a finished run is this arm's run (used to skip it on a resume, and before it is evaluated)."""
+    kind = ARMS[arm]["kind"]
+    problems = []
+    if (log.get("loss") == "dpo") != (kind == "dpo"):
+        problems.append(f"不是 {kind} 的训练日志")
+    if log.get("aborted"):
+        problems.append(f"训练中途停下：{log['aborted']}")
+    if not log.get("adapter_fingerprint") or log.get("adapter_fingerprint") != adapter_fingerprint:
+        problems.append("adapter 和训练日志对不上")
+    if log.get("data_sha256") != data_sha256:
+        problems.append("训练数据不是这一份")
+    if base_fingerprint and log.get("base_fingerprint") != base_fingerprint:
+        problems.append("起点不是指定的那个模型")
+    if log.get("skipped"):
+        problems.append(f"有样本因为太长被跳过：{log['skipped']}")
+    cfg = log.get("config", {})
+    wrong = {k: cfg.get(k) for k, v in expected_config(arm, seed).items() if cfg.get(k) != v}
+    if wrong:
+        problems.append(f"训练设置和 D20 写的 {arm} 不一样：{wrong}")
+    return problems
+
+
+def screen(rows: dict[str, list[dict[str, Any]]], baseline: str = "C") -> dict[str, Any]:
+    """The D20 screening rule on calib_ood, one seed per row. A row is eligible when it succeeds on at least as many
+    tasks as the baseline and loses at most SCHEMA_SLACK more tasks to schema_error (its output format did not
+    break). The pick is the eligible row with the most successes; a tie goes to the row listed first (the arms are
+    listed cheapest first). No eligible row: no pick, and the three-seed run does not start."""
+    def summary(evals: list[dict[str, Any]]) -> dict[str, int]:
+        failures = [e for e in evals if not e["task_success"]]
+        return {"n": len(evals), "success": sum(e["task_success"] for e in evals),
+                "schema_error": sum(1 for e in failures if e.get("failure") and e["failure"]["primary"] == "schema_error")}
+
+    if baseline not in rows:
+        raise ValueError(f"没有基线 {baseline} 的评测")
+    table = {name: summary(evals) for name, evals in rows.items()}
+    sizes = {s["n"] for s in table.values()}
+    if len(sizes) != 1:
+        raise ValueError(f"各行的题数不一样：{ {k: v['n'] for k, v in table.items()} }")
+    base = table[baseline]
+    eligible = [name for name, s in table.items() if name != baseline and s["success"] >= base["success"]
+                and s["schema_error"] <= base["schema_error"] + SCHEMA_SLACK]
+    pick = max(eligible, key=lambda name: table[name]["success"], default=None)  # max keeps the first on ties
+    return {"baseline": baseline, "table": table, "eligible": eligible, "pick": pick}
+
+
+def render_screen(result: dict[str, Any], title: str = "阶段六：calib_ood 上的筛选（D20 草稿）") -> str:
+    base = result["baseline"]
+    lines = [f"# {title}", "", "| 行 | 成功数 | 主类别为 schema_error 的失败 | 能进三种子 |", "| --- | --- | --- | --- |"]
+    for name, s in result["table"].items():
+        mark = "基线" if name == base else ("是" if name in result["eligible"] else "否")
+        lines.append(f"| {name} | {s['success']}/{s['n']} | {s['schema_error']} | {mark} |")
+    lines += ["", f"规则：成功数不少于 {base}，schema_error 不比 {base} 多 {SCHEMA_SLACK} 道以上；符合的里取成功数最多的，"
+              "一样多取先列出的（先列便宜的）。只有一个种子、150 道题，只用来挑臂，不下结论。", ""]
+    lines.append(f"挑中：{result['pick']}" if result["pick"] else "没有一行符合：不跑三种子，如实报告。")
+    return "\n".join(lines) + "\n"
+
+
+# ---- D19: reading the probe log of a replay. The thresholds are written down before any replay runs.
+CHOSEN_DROP = 1.0   # nats per probe reply: chosen counts as "falling" once its mean log-prob is this far below step 0
+FORMAT_DROP = 4     # of the 20 generation prompts: the format counts as "broken" once this many fewer give a valid call
+SFT_DROP = 0.5      # nats per token: the SFT demonstrations count as "eroded" in a class once it falls this far
+
+
+def probe_verdict(log: dict[str, Any]) -> dict[str, Any]:
+    """D19's rules on one replay's probe readings (train_log.json["probe"]).
+
+    t_chosen: first reading where the probe chosen mean log-prob is CHOSEN_DROP below step 0.
+    t_format: first reading where the generation probe has FORMAT_DROP fewer valid tool calls than at step 0.
+    order:    "chosen_first" (t_chosen < t_format) supports likelihood displacement driving the format break;
+              "format_first" (t_format <= t_chosen) does not; "no_break" / "no_drop" when one never happens.
+    per_token_drop: for each token class, (chosen sum at the last reading - at step 0) / that class's chosen tokens,
+              so classes of different size compare; "worst" is the class with the largest fall per token.
+    sft_eroded: classes whose per-token log-prob on the SFT demonstrations fell by SFT_DROP or more.
+    """
+    probe = log.get("probe")
+    if not probe or not probe.get("readings"):
+        raise ValueError("训练日志里没有探针读数")
+    readings = sorted(probe["readings"], key=lambda r: r["step"])
+    first, last = readings[0], readings[-1]
+    if first["step"] != 0:
+        raise ValueError("探针没有第 0 步的读数")
+    t_chosen = next((r["step"] for r in readings
+                     if first["logp_chosen"]["all"] - r["logp_chosen"]["all"] >= CHOSEN_DROP), None)
+    t_format = next((r["step"] for r in readings
+                     if first["generation"]["valid_call"] - r["generation"]["valid_call"] >= FORMAT_DROP), None)
+    if t_format is None:
+        order = "no_break"
+    elif t_chosen is None:
+        order = "no_drop"
+    else:
+        order = "chosen_first" if t_chosen < t_format else "format_first"
+    n_pairs = probe["pairs"]
+    tokens = probe["tokens_by_class"]["chosen"]
+    per_token = {c: ((last["logp_chosen"][c] - first["logp_chosen"][c]) * n_pairs / tokens[c] if tokens[c] else None)
+                 for c in CLASSES}
+    known = {c: v for c, v in per_token.items() if v is not None}
+    worst = min(known, key=known.get) if known else None
+    eroded = [c for c in CLASSES if first["sft_logp_per_token"][c] is not None and last["sft_logp_per_token"][c] is not None
+              and first["sft_logp_per_token"][c] - last["sft_logp_per_token"][c] >= SFT_DROP]
+    return {"t_chosen": t_chosen, "t_format": t_format, "order": order, "per_token_drop": per_token,
+            "worst": worst, "sft_eroded": eroded, "readings": readings}
+
+
+ORDER_TEXT = {
+    "chosen_first": "chosen 先掉、格式后坏：支持 likelihood displacement（Razin 等，arXiv 2410.08847）是格式变坏的前因",
+    "format_first": "格式先坏（或同一次读数一起坏）：不支持\"chosen 下降先于格式变坏\"，要找别的原因",
+    "no_break": "生成探针上格式没有变坏：回放没有复现 0/300 的格式问题，诊断不成立",
+    "no_drop": "格式变坏了，但探针上 chosen 没有掉到阈值：不支持 likelihood displacement",
+}
+
+
+def render_probe(verdicts: dict[str, dict[str, Any]], title: str = "阶段六：DPO 回放的探针读数（D19 草稿）") -> str:
+    lines = [f"# {title}", "",
+             f"阈值（先写下再跑）：chosen 平均对数概率比第 0 步低 {CHOSEN_DROP} 记为\"开始掉\"；20 个生成探针里合法工具调用"
+             f"比第 0 步少 {FORMAT_DROP} 个记为\"格式变坏\"；SFT 示范上某类 token 平均对数概率掉 {SFT_DROP} 记为\"被侵蚀\"。", ""]
+    for name, v in verdicts.items():
+        lines += [f"## {name}", "",
+                  "| 步 | 探针 loss | chosen 合计 | 其中结构 | 其中参数值 | 其中其余 | rejected 合计 | SFT 结构/token | SFT 参数值/token | 合法/不合法/无调用 |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for r in v["readings"]:
+            c, s, g = r["logp_chosen"], r["sft_logp_per_token"], r["generation"]
+            fmt = lambda x: "—" if x is None else f"{x:.2f}"
+            lines.append(f"| {r['step']} | {r['loss']:.3f} | {c['all']:.2f} | {c['structure']:.2f} | {c['value']:.2f} | "
+                         f"{c['other']:.2f} | {r['logp_rejected']['all']:.2f} | {fmt(s['structure'])} | {fmt(s['value'])} | "
+                         f"{g['valid_call']}/{g['invalid_call']}/{g['no_call']} |")
+        drop = ", ".join(f"{c} {'—' if x is None else f'{x:.3f}'}" for c, x in v["per_token_drop"].items())
+        lines += ["", f"- chosen 开始掉：第 {v['t_chosen']} 步；格式变坏：第 {v['t_format']} 步。",
+                  f"- 判定：{ORDER_TEXT[v['order']]}。",
+                  f"- 最后一次读数比第 0 步，chosen 每个 token 掉多少（按类）：{drop}；掉得最多的是 {v['worst']}。",
+                  f"- SFT 示范上被侵蚀的类别：{'、'.join(v['sft_eroded']) or '没有'}。", ""]
+    return "\n".join(lines)
