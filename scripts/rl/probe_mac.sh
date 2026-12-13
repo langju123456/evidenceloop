@@ -8,7 +8,9 @@
 #      peft 0.21.2），这样重新合并的 W25 能和训练时的指纹对上；.venv-probe 装 mlx-lm 和 trl 1.20.0（GRPO 用的版本，
 #      “TRL 写法”的对话模板从它来）。第一次装要几分钟；Qwen3-1.7B 没有缓存的话会下载约 3.4 GB。
 #   2. 从 stage5_results.zip 取出 W25 和 C1 的 adapter，合并成 runs/C1/merged（C1 = 阶段四只做 SFT 的 C，种子 1）。
-#   3. 生成 OOD 训练集（300 道），核对哈希和 rl-env 分支上记录的一致（和所有评测划分按去重键不重叠，已在生成时核过）。
+#   3. 生成 OOD 训练集（300 道，协议 v1：种子 80000 起），核对哈希和 configs/rl_ood_train.json 记录的一致。生成时在内存里
+#      重建六个冻结划分和 calib_ood（核对各自记录的哈希），按内容键排除并断言零重叠，不依赖 data/tasks 里有哪些文件。
+#      旧协议（种子 70000 起）的前 150 道就是 calib_ood 的题，旧文件会被识别出来并停下。
 #   4. 冒烟 3 道题，算出每条轨迹的用时和预计总时长；然后
 #        TRL 写法（GRPO 训练时模型看到的对话）：N 道题，每题贪心 1 次 + 温度 1.0 采样 8 次；
 #        原写法（SFT 数据和 el eval 用的对话）：同样 N 道题，只跑贪心 1 次。两种写法的贪心通过率一比，就知道差多少。
@@ -23,8 +25,6 @@ ZIP=${1:-}
 N=${2:-50}
 OUT=runs/probe_mac
 DRY=${PROBE_DRY:-0}
-EXPECT_PUBLIC=c1f669161edb16ad2485c3617e59af2251d18b185f5642e544f0bfbfcb798543
-EXPECT_PRIVATE=97366a03b63b024c14326dcbde69e593361c49f63e5f5ad8535398383c2d7e13
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 stop() { log "停下：$*"; exit 1; }
@@ -82,17 +82,26 @@ if [ "$DRY" != 1 ] && [ ! -f "$MODEL/config.json" ]; then
     --ignore-base-fingerprint --out "$MODEL" || stop "合并 C1 失败"
 fi
 
-# ---- 3. OOD 训练集
-if [ ! -f data/rl/ood_train.private.jsonl ]; then
-  log "生成 OOD 训练集"
-  "$PY_PROBE" scripts/rl/probe.py build --count 300 --out data/rl >/dev/null
+# ---- 3. OOD 训练集（协议 v1，哈希以 configs/rl_ood_train.json 为准）
+if [ -f data/rl/ood_train.private.jsonl ]; then
+  "$PY_PROBE" - <<'PY' || stop "data/rl 里是旧协议（种子 70000 起，前 150 道和 calib_ood 重复）或来历不明的 OOD 训练集：删掉 data/rl 重跑"
+import json, os, sys
+path = "data/rl/ood_train.manifest.json"
+manifest = json.load(open(path)) if os.path.exists(path) else {}
+sys.exit(0 if manifest.get("protocol") == "v1" else 1)
+PY
 fi
-"$PY_PROBE" - "$EXPECT_PUBLIC" "$EXPECT_PRIVATE" <<'PY' || stop "OOD 训练集和 rl-env 上记录的不一样：删掉 data/rl 重跑；还不一样就把这段输出发回来"
-import hashlib, sys
-for path, want in (("data/rl/ood_train.public.jsonl", sys.argv[1]), ("data/rl/ood_train.private.jsonl", sys.argv[2])):
+if [ ! -f data/rl/ood_train.private.jsonl ]; then
+  log "生成 OOD 训练集（协议 v1）"
+  "$PY_PROBE" scripts/rl/probe.py build --count 300 --protocol v1 --out data/rl >/dev/null
+fi
+"$PY_PROBE" - <<'PY' || stop "OOD 训练集和 configs/rl_ood_train.json 记录的不一样：删掉 data/rl 重跑；还不一样就把这段输出发回来"
+import hashlib, json, sys
+want = json.load(open("configs/rl_ood_train.json"))["protocols"]["v1"]
+for path, key in (("data/rl/ood_train.public.jsonl", "public_sha256"), ("data/rl/ood_train.private.jsonl", "private_sha256")):
     got = hashlib.sha256(open(path, "rb").read()).hexdigest()
-    print(path, "一致" if got == want else f"不一致：{got}")
-    if got != want:
+    print(path, "一致" if got == want[key] else f"不一致：{got}")
+    if got != want[key]:
         sys.exit(1)
 PY
 

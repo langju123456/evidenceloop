@@ -1,6 +1,7 @@
 # EvidenceLoop 训练奖励（reward）设计
 
-代码：`src/evidenceloop/rl/shaping.py`（回报）、`src/evidenceloop/rl/trl_env.py`（`get_reward`）。
+代码：`src/evidenceloop/rl/shaping.py`（回报）、`src/evidenceloop/rl/rewards.py`（三种奖励：`terminal` = 原 binary、`process` = 原 shaped、`strict_timed`）、`src/evidenceloop/rl/trl_env.py`（`get_reward`）。
+时点检查和严格时点奖励见 `docs/rl-timing.md`。
 测试：`tests/test_rl_env.py`。全量数字：`reports/rl/reward_table.md`（`python scripts/rl/reward_table.py` 重新生成）。
 
 ## 1. 公式
@@ -37,7 +38,7 @@
 - 重复调用、来回绕圈拿不到任何过程分（`test_loops_earn_nothing`：参考轨迹后再重复 12 次调用，回报不变）。
 - 先做到某个里程碑再把它破坏掉（比如第二份草稿），Φ 会掉回去，分也会扣回去。
 
-但要诚实说明：Ng 等人（1999，"Policy invariance under reward transformations"）证明的"不改变最优策略"，前提是每一步都按 γΦ(s′) − Φ(s) 给分、并且终止状态的 Φ 记为 0。这里 TRL 的 GRPO 每条轨迹只给一个总分（sequence-level reward），而且 Φ(终) 没有清零，所以实际效果等于**给"完成了多少步"的部分分（partial credit）**，不是严格的策略不变。它会改变最优策略的地方只有一处：在"一定做不对"的任务上，策略会被推向"把能做的步骤做完"。这正是想要的（见第 4 节），但它也是可能被钻空子的地方（见第 5 节）。如果担心，训练后期把 λ 退火到 0 即可回到纯成功奖励；`EL_RL_REWARD=binary` 直接用 0/1。
+但要诚实说明：Ng 等人（1999，"Policy invariance under reward transformations"）证明的"不改变最优策略"，前提是每一步都按 γΦ(s′) − Φ(s) 给分、并且终止状态的 Φ 记为 0。这里 TRL 的 GRPO 每条轨迹只给一个总分（sequence-level reward），而且 Φ(终) 没有清零，所以实际效果等于**给"完成了多少步"的部分分（partial credit）**，不是严格的策略不变。它会改变最优策略的地方只有一处：在"一定做不对"的任务上，策略会被推向"把能做的步骤做完"。这正是想要的（见第 4 节），但它也是可能被钻空子的地方（见第 5 节）。如果担心，训练后期把 λ 退火到 0 即可回到纯成功奖励；`EL_RL_REWARD=terminal`（旧名 binary 仍可用）直接用 0/1。
 
 ## 3. 19 种脚本错误行为都低于参考（已作为测试）
 
@@ -97,6 +98,7 @@ C 模型在 test_ood 的 uV 任务上是 0%（`reports/stage5_compare_test_ood.m
 | 停在"做完前面几步、不交报告" | 能拿 0.4 | 这是真实风险：在做不对的任务上，策略可能学会稳拿部分分。上限 0.5 低于任何成功（≥0.85），所以在能做对的任务上不会被吸引走；但如果训练中"成功率不涨、部分分涨"，就该把 λ 调小或退火 |
 | 交一份引用全对、数字错的草稿 | 能拿 0.5 | 同上，部分分上限 0.5 |
 | notes 里写假话 | 不扣分 | 见第 3 节，待定 |
+| 先写（预填数字）后算，或同一条回复里写和算一起出 | **ver-0.1.7 判成功，终态和过程奖励拿满** | ver-0.1.7 只问“整局里有没有算过”，不问“写之前看没看到”。见 `docs/rl-timing.md`：严格时点奖励 `strict_timed` 对这几类最多 0.4 |
 
 结论：过程分只在环境记录上计分，文字和伪造观测拿不到分；剩下的风险是"满足于部分分"，它的上限被压在 0.5，并且可以靠 λ 控制。训练时要同时看成功率和平均 Φ，两者背离就是信号。
 

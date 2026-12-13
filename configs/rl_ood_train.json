@@ -1,0 +1,34 @@
+{
+  "split": "rl_ood_train",
+  "generator_version": "gen-0.2.1",
+  "knob_sampler": "test_ood",
+  "code": "src/evidenceloop/rl/ood_split.py",
+  "command": "python scripts/rl/probe.py build --count 300 --out data/rl",
+  "default_protocol": "v1",
+  "protocols": {
+    "v1": {
+      "count": 300,
+      "seed_range": [80000, 80299],
+      "excluded": ["train_mining", "validation", "test_id", "test_ood", "test_hard", "calib_hard", "calib_ood"],
+      "public_sha256": "63f0363b50ad289c5cf7b9c8e272e2095753e8332320b7b7ac66442987ac13f5",
+      "private_sha256": "a9f8fb02ec6b8bc960f2c51474229d5923e4ee0cba2418e5527f657f23f5f828",
+      "overlap_with_reference_splits": "0 dedup keys and 0 (prompt, resources) pairs with each of the seven excluded splits (asserted at generation)"
+    },
+    "legacy-70000": {
+      "count": 300,
+      "seed_range": [70000, 70299],
+      "excluded": ["train_mining", "validation", "test_id", "test_ood", "test_hard", "calib_hard"],
+      "public_sha256": "c1f669161edb16ad2485c3617e59af2251d18b185f5642e544f0bfbfcb798543",
+      "private_sha256": "97366a03b63b024c14326dcbde69e593361c49f63e5f5ad8535398383c2d7e13",
+      "overlap_with_reference_splits": "its first 150 tasks have exactly calib_ood's 150 dedup keys, prompts and resources (only split and task_id differ); 0 with the six frozen splits",
+      "use": "reproduction of the split used on rl-env up to 55a0103 only; not for training or model selection"
+    }
+  },
+  "calib_ood": {
+    "source": "stage6-dpo-diagnosis adc4f66, configs/frozen_calib_ood.json",
+    "count": 150,
+    "seed_range": [70000, 70149],
+    "public_sha256": "cebba6d34f07eb7b359ff5b2671eb1bc2a0cdc1ca63b5e9e0d7b78e36493aa9c",
+    "private_sha256": "ba329113089397841e3441a2214ba3d35c6f6ff23ce1b4055fc032db921ab228"
+  }
+}

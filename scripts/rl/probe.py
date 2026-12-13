@@ -4,8 +4,8 @@ GRPO learns only from groups whose rewards differ. On horizon-bench's tiny tier 
 rewards and policy entropy was 0.006 (reports/grpo); this measures the same things for EvidenceLoop before any
 GPU time is spent on training.
 
-  build   the OOD training split (rl/ood_split.py): test_ood's knob sampler, new seeds, every task whose dedup key
-          matches an evaluation task dropped
+  build   the OOD training split (rl/ood_split.py, protocol v1): test_ood's knob sampler, seeds 80000+, every task
+          whose dedup key matches a frozen split or calib_ood dropped; hashes checked against configs/rl_ood_train.json
   run     episodes through the evaluation loop (harness/loop.py) with a sampling backend, then:
             pass@1 greedy (temperature 0), pass@8 at temperature 1.0 (8 attempts per task),
             the fraction of 8-groups whose rewards are all the same (binary and shaped reward),
@@ -51,8 +51,7 @@ from evidenceloop.env.tools import tool_schemas
 from evidenceloop.harness.backends import _template_messages
 from evidenceloop.harness.loop import run_episodes
 from evidenceloop.harness.scripted import CORRUPTIONS, next_action
-from evidenceloop.rl.shaping import episode_return
-from evidenceloop.verify.verifier import evaluate
+from evidenceloop.rl import rewards
 
 GROUP = 8
 
@@ -262,12 +261,13 @@ def grade(traces: list[dict[str, Any]], privates: dict[str, dict[str, Any]]) -> 
     rows = []
     for tr in traces:
         p = privates[tr["task_id"]]
-        new = evaluate(tr, p, "ver-0.1.7")
-        old = evaluate(tr, p, "ver-0.1.6")
-        ret = episode_return(tr, p, new["task_success"])
-        rows.append({"task_id": tr["task_id"], "bucket": tr["bucket"].split("|")[1], "success": int(new["task_success"]),
-                     "success_v016": int(old["task_success"]), "shaped": round(ret["return"], 6),
-                     "phi_end": ret["phi_end"], "termination": tr["termination"], "turns": tr["turns"]})
+        s = rewards.score(tr, p, "ver-0.1.7")  # the same scoring path as training (rl/trl_env.py)
+        t = s["timing"]
+        rows.append({"task_id": tr["task_id"], "bucket": tr["bucket"].split("|")[1], "success": int(s["v017"]),
+                     "success_v016": int(s["v016"]), "shaped": round(s["process"], 6),
+                     "strict_timed": None if s["strict_timed"] is None else round(s["strict_timed"], 6),
+                     "timed_final_write": t["final_write"], "timed_every_write": t["every_write"],
+                     "phi_end": s["shaping"]["phi_end"], "termination": tr["termination"], "turns": tr["turns"]})
     return rows
 
 
@@ -344,10 +344,11 @@ def render_md(summary: dict[str, Any], meta: dict[str, Any]) -> str:
 
 # ---- commands ----------------------------------------------------------------------------------------------------
 def cmd_build(a: argparse.Namespace) -> None:
-    from evidenceloop.rl.ood_split import build
+    """The OOD training split. Exclusion comes from the seven reference splits regenerated in memory (six frozen +
+    calib_ood, hashes checked), not from whatever files sit in data/tasks; --exclude adds more private files."""
+    from evidenceloop.rl.ood_split import build, recorded_hashes
 
-    excl = a.exclude or sorted(glob.glob("data/tasks/gen-0.2.1/*.private.jsonl"))
-    r = build(a.count, excl)
+    r = build(a.count, a.exclude or [], protocol=a.protocol)
     os.makedirs(a.out, exist_ok=True)
     for kind in ("public", "private", "rejects"):
         with open(os.path.join(a.out, f"ood_train.{kind}.jsonl"), "w", encoding="utf-8") as fh:
@@ -356,8 +357,16 @@ def cmd_build(a: argparse.Namespace) -> None:
     with open(os.path.join(a.out, "ood_train.manifest.json"), "w", encoding="utf-8") as fh:
         json.dump(r["manifest"], fh, ensure_ascii=False, indent=1)
     m = r["manifest"]
-    print(json.dumps({k: v for k, v in m.items() if k != "dropped_by_dedup"} | {"dropped": len(m["dropped_by_dedup"])},
-                     ensure_ascii=False, indent=1))
+    print(json.dumps({k: v for k, v in m.items() if k not in ("dropped_by_dedup", "excluded_splits")}
+                     | {"dropped": len(m["dropped_by_dedup"])}, ensure_ascii=False, indent=1))
+    if not a.exclude:
+        try:
+            want = recorded_hashes(a.protocol, a.count)
+        except KeyError:
+            return  # no record for this count
+        got = {"public": m["public_sha256"], "private": m["private_sha256"]}
+        if got != want:
+            sys.exit(f"{a.protocol} split hashes {got} differ from configs/rl_ood_train.json {want}")
 
 
 def _read(path: str) -> list[dict[str, Any]]:
@@ -420,7 +429,11 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("--count", type=int, default=300)
-    b.add_argument("--exclude", nargs="*", help="private files whose dedup keys are excluded (default: gen-0.2.1 splits)")
+    b.add_argument("--exclude", nargs="*", help="extra private files whose dedup keys are excluded (the six frozen "
+                   "splits and calib_ood are always excluded under v1, regenerated in memory)")
+    b.add_argument("--protocol", choices=("v1", "legacy-70000"), default="v1",
+                   help="v1: seeds 80000+, excludes calib_ood too (default); legacy-70000: the historical split, "
+                        "reproduction only (its first 150 tasks are calib_ood's)")
     b.add_argument("--out", default="data/rl")
     r = sub.add_parser("run")
     r.add_argument("--backend", required=True, choices=["scripted", "mlx", "vllm", "hf"])
