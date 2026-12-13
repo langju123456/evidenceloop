@@ -10,7 +10,10 @@ from typing import Any
 getcontext().prec = 28
 
 GENERATOR_VERSION = "gen-0.2.1"
-VERIFIER_VERSION = "ver-0.1.6"
+VERIFIER_VERSION = "ver-0.1.6"  # default; every frozen record names this one
+# ver-0.1.7 adds the table lineage check (verify/lineage.py). Opt-in: evaluate(..., version=VERIFIER_VERSION_NEXT).
+VERIFIER_VERSION_NEXT = "ver-0.1.7"
+VERIFIER_VERSIONS = (VERIFIER_VERSION, VERIFIER_VERSION_NEXT)
 ENV_VERSION = "env-0.2.1"
 
 # Tolerance used by the verifier: |pred - ref| <= ATOL + RTOL * |ref|

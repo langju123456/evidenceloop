@@ -3,6 +3,8 @@
   el tasks build  --split calibration --n 60 --out data/tasks
   el run          --tasks data/tasks/calibration.public.jsonl --backend mlx --model Qwen/Qwen3-0.6B --out runs/calib_mlx
   el eval         --traces runs/calib_mlx/traces.jsonl --private data/tasks/calibration.private.jsonl --out runs/calib_mlx/evals.jsonl
+  el regrade      --row C:1=runs/c1/traces.jsonl --row C:2=runs/c2/traces.jsonl \
+                  --private data/tasks/gen-0.2.1/test_ood.private.jsonl --out reports/regrade_test_ood.md
   el report baseline --evals runs/calib_mlx/evals.jsonl --names base --out reports/baseline.md
   el freeze       --tasks-dir data/tasks/gen-0.2.0 --base Qwen/Qwen3-1.7B --calibration reports/calibration_x.md
   el data build   --policy targeted --seed 1 --n 200 --evals runs/mining/evals.jsonl --out data/sft/C1
@@ -339,9 +341,22 @@ def cmd_eval(args: argparse.Namespace) -> None:
     known = [t for t in traces if t["task_id"] in privates]
     if len(known) < len(traces):
         print(f"skipped {len(traces) - len(known)} traces whose tasks are not in {args.private} (older task set?)")
-    results = [evaluate(t, privates[t["task_id"]]) for t in known]
+    results = [evaluate(t, privates[t["task_id"]], args.verifier) for t in known]
     write_jsonl(args.out, results)
     print(f"{sum(r['task_success'] for r in results)}/{len(results)} succeeded")
+
+
+def cmd_regrade(args: argparse.Namespace) -> None:
+    from evidenceloop.report.regrade import regrade, render
+
+    _require(*args.private)
+    privates = {p["task_id"]: p for path in args.private for p in _read_jsonl(path)}
+    records = regrade(_rows(args.row), privates)
+    text = render(records, args.title)
+    _write_text(args.out, text)
+    if args.json:
+        write_jsonl(args.json, records)
+    print(text)
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -710,6 +725,7 @@ def cmd_stage5_compare(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from evidenceloop.common import VERIFIER_VERSIONS
     from evidenceloop.data.stage4 import N_TASKS, SEEDS
 
     parser = argparse.ArgumentParser(prog="el")
@@ -746,7 +762,17 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--traces", required=True)
     ev.add_argument("--private", required=True)
     ev.add_argument("--out", required=True)
+    ev.add_argument("--verifier", default=VERIFIER_VERSIONS[0], choices=VERIFIER_VERSIONS,
+                    help="ver-0.1.6 (default, the version every frozen record uses) or ver-0.1.7 (adds the lineage check)")
     ev.set_defaults(func=cmd_eval)
+
+    rg = sub.add_parser("regrade", help="grade the same traces with ver-0.1.6 and ver-0.1.7 and report the change per row")
+    rg.add_argument("--row", action="append", required=True, help="ARM=traces.jsonl or ARM:SEED=traces.jsonl")
+    rg.add_argument("--private", action="append", required=True, help="private task file(s) the traces were run on")
+    rg.add_argument("--title", default="新旧两版判分器重判")
+    rg.add_argument("--out", required=True, help="markdown report")
+    rg.add_argument("--json", help="also write the per-row records (with every flipped task) as JSONL")
+    rg.set_defaults(func=cmd_regrade)
 
     report = sub.add_parser("report").add_subparsers(dest="action", required=True).add_parser("baseline")
     report.add_argument("--evals", nargs="+", required=True)

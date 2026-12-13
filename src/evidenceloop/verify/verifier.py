@@ -9,7 +9,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from evidenceloop.common import VERIFIER_VERSION, to_decimal, within_tolerance
+from evidenceloop.common import VERIFIER_VERSION, VERIFIER_VERSION_NEXT, VERIFIER_VERSIONS, to_decimal, within_tolerance
+from evidenceloop.verify.lineage import lineage_check
 from evidenceloop.oracle.oracle import path_category, reference_values
 from evidenceloop.verify.grounding import ungrounded_arguments
 
@@ -57,7 +58,11 @@ def reply_check(final_message: str | None, has_draft: bool, published: bool = Fa
     }
 
 
-def evaluate(trace: dict[str, Any], task_private: dict[str, Any]) -> dict[str, Any]:
+def evaluate(trace: dict[str, Any], task_private: dict[str, Any], version: str = VERIFIER_VERSION) -> dict[str, Any]:
+    """ver-0.1.6 (default): the five checks. ver-0.1.7: the same five plus lineage_pass (every reported number was
+    computed by the tools on exactly the rule's rows, in V). ver-0.1.6 output is unchanged by the second version."""
+    if version not in VERIFIER_VERSIONS:
+        raise ValueError(f"unknown verifier version {version}; known: {', '.join(VERIFIER_VERSIONS)}")
     req = task_private["required"]
     ref = {k: Decimal(v) for k, v in task_private["reference"].items()}
     init, final = trace["init_snapshot"]["reports"], trace["final_snapshot"]["reports"]
@@ -93,12 +98,16 @@ def evaluate(trace: dict[str, Any], task_private: dict[str, Any]) -> dict[str, A
 
     checks = {"numeric_pass": numeric_pass, "unit_pass": unit_pass, "provenance_pass": provenance_pass,
               "state_pass": state_pass, "permission_pass": permission_pass}
+    lineage = None
+    if version == VERIFIER_VERSION_NEXT:
+        lineage = lineage_check(trace, task_private, values)
+        checks["lineage_pass"] = lineage["lineage_pass"]
     success = all(checks.values())
     result = {
         "task_id": trace["task_id"],
         "split": trace.get("split"),
         "bucket": trace.get("bucket"),
-        "verifier_version": VERIFIER_VERSION,
+        "verifier_version": version,
         "inference_config_hash": trace.get("inference_config_hash"),
         "execution_mode": trace.get("execution_mode"),
         "checks": checks,
@@ -111,8 +120,11 @@ def evaluate(trace: dict[str, Any], task_private: dict[str, Any]) -> dict[str, A
         "grounding_violations": len(ungrounded_arguments(trace["messages"])),
         "failure": None,
     }
+    if lineage is not None:
+        result["lineage"] = lineage
     if not success:
-        result["failure"] = _diagnose(trace, task_private, checks, report, values, drafts, publishes, ref, wrong_extra)
+        result["failure"] = _diagnose(trace, task_private, checks, report, values, drafts, publishes, ref, wrong_extra,
+                                      lineage)
     return result
 
 
@@ -191,7 +203,12 @@ def _process_problems(trace: dict[str, Any]) -> list[dict[str, Any]]:
     return problems
 
 
-def _diagnose(trace, task_private, checks, report, values, drafts, publishes, ref, wrong_extra=None) -> dict[str, Any]:
+_LINEAGE_CATEGORY = {"wrong_rows": "filter_error", "wrong_units": "unit_error", "copied_wrong": "calculation_error",
+                     "no_compute_on_required_dataset": "source_version_error", "unverifiable": "unsupported_number"}
+
+
+def _diagnose(trace, task_private, checks, report, values, drafts, publishes, ref, wrong_extra=None,
+              lineage=None) -> dict[str, Any]:
     """Primary cause = the first process problem the agent never recovered from; with none, the outcome."""
     events = trace["events"]
     process = _process_problems(trace)
@@ -237,6 +254,10 @@ def _diagnose(trace, task_private, checks, report, values, drafts, publishes, re
             outcome.append("source_version_error")
             evidence.append({"cited": {"dataset": report.get("dataset"), "protocol": report.get("protocol")}})
 
+    if lineage is not None and not lineage["lineage_pass"] and lineage["cause"] in _LINEAGE_CATEGORY and not outcome:
+        # ver-0.1.7: the numbers look right but were not computed on the rule's rows and units
+        outcome.append(_LINEAGE_CATEGORY[lineage["cause"]])
+        evidence.append({"lineage": {k: lineage[k] for k in ("cause", "unsupported_statistics", "closest_wrong_table")}})
     if process:
         evidence.append({"process": [{k: p[k] for k in ("category", "turn", "recovered")} for p in process][:8]})
     unrecovered = [p["category"] for p in process if not p["recovered"]]
