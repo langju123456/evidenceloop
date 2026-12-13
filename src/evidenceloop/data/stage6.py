@@ -120,12 +120,13 @@ def chosen_as_sft(pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 # Every arm starts from WC_s (W25 with C_s merged in) and uses CP's pairs, so it differs from CP in one thing only.
 # "kind" says which trainer; "overrides" what differs from D16's settings (D12's for the SFT arm). The early-stopping
-# arm trains nothing: it evaluates the adapters the CP replay keeps at STOP_STEPS. On-policy rejected replies (plan B)
+# arm "stop<k>" is CP stopped after step k with the schedule of the full run: on seed 1 it is the adapter the CP
+# replay keeps at step k, on seeds 2 and 3 a run with --stop-after k. On-policy rejected replies (plan B)
 # need C's own rollouts and a new pair builder that is not written (D20 lists it for a decision).
 ARMS = {
     "lr1e6": {"kind": "dpo", "overrides": {"lr": 1e-6}, "what": "学习率 1e-6（TRL DPOConfig 的默认值）"},
     "lr5e6": {"kind": "dpo", "overrides": {"lr": 5e-6}, "what": "学习率 5e-6"},
-    "stop": {"kind": "checkpoint", "overrides": {}, "what": "CP 回放中途存下的 adapter（第 5、8、12 步）"},
+    "stop": {"kind": "dpo", "overrides": {}, "what": "CP 回放中途存下的 adapter（第 5、8、12 步）"},
     "nll": {"kind": "dpo", "overrides": {"sft_weight": 1.0}, "what": "DPO 加 chosen 的 NLL 项，权重 1"},
     "dpop": {"kind": "dpo", "overrides": {"dpop_lambda": 50.0}, "what": "DPO-Positive，λ = 50"},
     "sftc": {"kind": "sft", "overrides": {"grad_accum": 8}, "what": "C 之后只用 chosen 再做同样步数的 SFT"},
@@ -134,20 +135,30 @@ STOP_STEPS = (5, 8, 12)
 SCHEMA_SLACK = 5  # tasks: a screened arm may lose at most this many more to schema_error than C on calib_ood
 
 
+def parse_arm(name: str) -> tuple[str, int]:
+    """"stop8" -> ("stop", 8); any other arm -> (arm, 0)."""
+    if name.startswith("stop") and name[4:].isdigit() and int(name[4:]) in STOP_STEPS:
+        return "stop", int(name[4:])
+    if name in ARMS and name != "stop":
+        return name, 0
+    raise ValueError(f"D20 没有列出臂 {name}")
+
+
 def expected_config(arm: str, seed: int) -> dict[str, Any]:
     from . import stage4, stage5
 
+    arm, stop_after = parse_arm(arm)
     spec = ARMS[arm]
     if spec["kind"] == "sft":
         return dict(stage4.D12_TRAINING, seed=seed, **spec["overrides"])
-    off = {"probe": None, "save_steps": [], "sft_weight": 0.0, "dpop_lambda": 0.0}
-    return dict(stage5.D16_TRAINING, seed=seed, **{**off, **spec["overrides"]})
+    off = {"probe": None, "probe_steps": [], "save_steps": [], "sft_weight": 0.0, "dpop_lambda": 0.0, "stop_after": 0}
+    return dict(stage5.D16_TRAINING, seed=seed, **{**off, **spec["overrides"], "stop_after": stop_after})
 
 
 def training_problems(arm: str, log: dict[str, Any], data_sha256: str, base_fingerprint: str | None, seed: int,
                       adapter_fingerprint: str | None) -> list[str]:
     """Whether a finished run is this arm's run (used to skip it on a resume, and before it is evaluated)."""
-    kind = ARMS[arm]["kind"]
+    kind = ARMS[parse_arm(arm)[0]]["kind"]
     problems = []
     if (log.get("loss") == "dpo") != (kind == "dpo"):
         problems.append(f"不是 {kind} 的训练日志")

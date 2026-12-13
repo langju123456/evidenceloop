@@ -68,6 +68,7 @@ class DPOConfig:
     save_steps: list[int] = field(default_factory=list)
     sft_weight: float = 0.0
     dpop_lambda: float = 0.0
+    stop_after: int = 0  # stop after this step and save the adapter there; the learning-rate schedule is unchanged
 
 
 def build_pair(tokenizer: Any, pair: dict[str, Any], max_len: int) -> tuple[dict[str, Any] | None, str | None]:
@@ -162,6 +163,8 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
     scaler = grad_scaler(use_fp16)
     causal_lm = model.get_base_model()
     windows = plan_windows(len(examples), cfg.epochs, cfg.grad_accum, cfg.seed, cfg.max_steps)
+    if cfg.stop_after and not 0 < cfg.stop_after <= len(windows):
+        raise SystemExit(f"--stop-after {cfg.stop_after} 不在 1–{len(windows)} 步之间")
     os.makedirs(cfg.out, exist_ok=True)
     log_path = os.path.join(cfg.out, "train_log.json")
     data_sha256, base_fingerprint, git = _sha256_file(cfg.data), weights_fingerprint(cfg.base), git_state()
@@ -286,6 +289,9 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
             path = os.path.join(cfg.out, f"adapter_step{step + 1}")
             model.save_pretrained(path)
             checkpoints[str(step + 1)] = weights_fingerprint(path)
+        if cfg.stop_after and step + 1 == cfg.stop_after:
+            print(f"第 {step + 1} 步停下（stop_after），学习率仍按 {len(windows)} 步的安排", flush=True)
+            break
 
     adapter_dir = os.path.join(cfg.out, "adapter")
     model.save_pretrained(adapter_dir)

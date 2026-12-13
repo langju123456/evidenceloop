@@ -51,6 +51,8 @@ def main() -> None:
     ap.add_argument("--save-steps", type=int, nargs="*", default=[], help="also keep the adapter after these steps")
     ap.add_argument("--sft-weight", type=float, default=0.0, help="weight of the chosen NLL term (TRL's sft)")
     ap.add_argument("--dpop-lambda", type=float, default=0.0, help="DPO-Positive penalty weight")
+    ap.add_argument("--stop-after", type=int, default=0,
+                    help="stop after this step (the schedule still assumes the full run): D20's early-stopping arm")
     args = ap.parse_args()
     cfg = DPOConfig(
         base=args.base, data=args.data, out=args.out, beta=args.beta, lr=args.lr, epochs=args.epochs, rank=args.rank,
@@ -58,7 +60,7 @@ def main() -> None:
         grad_accum=args.grad_accum, warmup_steps=args.warmup_steps, max_len=args.max_len, max_steps=args.max_steps,
         seed=args.seed, gradient_checkpointing=not args.no_gradient_checkpointing, fp32=args.fp32,
         probe=args.probe, probe_every=args.probe_every, probe_steps=args.probe_steps, save_steps=args.save_steps, sft_weight=args.sft_weight,
-        dpop_lambda=args.dpop_lambda,
+        dpop_lambda=args.dpop_lambda, stop_after=args.stop_after,
     )
     log = train(cfg)
     summary = {k: log.get(k) for k in ("pairs", "skipped", "optimizer_steps", "skipped_steps", "sequences_per_epoch",

@@ -114,7 +114,10 @@ def test_arm_settings_differ_from_d16_in_one_thing():
     from evidenceloop.data import stage4, stage5
 
     for arm, spec in stage6.ARMS.items():
-        if spec["kind"] == "checkpoint":
+        if arm == "stop":
+            assert stage6.expected_config("stop8", 1) == dict(stage6.expected_config("lr1e6", 1), lr=1e-4, stop_after=8)
+            with pytest.raises(ValueError):
+                stage6.parse_arm("stop7")  # only the steps written down in D20
             continue
         base = stage4.D12_TRAINING if spec["kind"] == "sft" else stage5.D16_TRAINING
         cfg = stage6.expected_config(arm, 1)

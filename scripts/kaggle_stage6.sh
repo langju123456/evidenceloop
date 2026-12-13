@@ -154,6 +154,7 @@ arm_command() {  # $1 臂 $2 种子 $3 起点：打印训练命令，一个参�
     lr5e6) printf '%s\n' "${dpo[@]}" --lr 5e-6 ;;
     nll) printf '%s\n' "${dpo[@]}" --sft-weight 1.0 ;;
     dpop) printf '%s\n' "${dpo[@]}" --dpop-lambda 50 ;;
+    stop*) printf '%s\n' "${dpo[@]}" --stop-after "${arm#stop}" ;;
     sftc) printf '%s\n' python scripts/train_lora.py --base "$base" --data "data/stage6/chosen_s$s.trl.jsonl" \
             --epochs 1 --grad-accum 8 --seed "$s" --out "runs/sftc$s" ;;
   esac
@@ -322,12 +323,31 @@ for phase in "${PHASES[@]}"; do
     # ---- D20：挑中的臂跑三个种子，考 test_ood 和 test_id；W25、C 用阶段四的评测，CP1 用阶段五的评测
     [ -n "$ARM" ] || ARM=$(sed -n 's/^挑中：//p' "$REPORTS/stage6_screen.md" 2>/dev/null)
     [ -n "$ARM" ] || stop "没有指定 STAGE6_ARM，筛选也没有挑中：按 D20 不跑三种子"
-    case "$ARM" in stop*) stop "挑中的是提前停止（$ARM）：三个种子要先各训一遍 CP_s 再取那一步，脚本还没写，先停下问" ;; esac
+    case "$ARM" in lr1e6|lr5e6|nll|dpop|sftc|stop5|stop8|stop12) ;; *) stop "$ARM 不是 D20 列出的臂" ;; esac
     EVAL_TASKS=data/stage6/eval_ood.public.jsonl
     cat "$TASKS/test_ood.public.jsonl" "$TASKS/test_id.public.jsonl" > "$EVAL_TASKS" || stop "写不出 $EVAL_TASKS"
-    for s in "${SEEDS[@]}"; do train_arm "$ARM" "$s"; done
+    # 提前停止臂：种子 1 就是 CP1 回放在第 k 步存下的 adapter（D19 的回放核对证明探针不改变训练）；种子 2、3 用
+    # --stop-after k 训到第 k 步停下，学习率仍按 51 步的安排
+    adapter_of() {
+      if [[ "$ARM" == stop* ]] && [ "$1" = 1 ]; then echo "runs/CP1_probe/adapter_step${ARM#stop}"; else echo "runs/$ARM$1/adapter"; fi
+    }
     for s in "${SEEDS[@]}"; do
-      ensure_wc "$s" && eval_row "F$s" "$EVAL_TASKS" "runs/WC$s/merged" "runs/$ARM$s/adapter" test_ood test_id
+      [[ "$ARM" == stop* ]] && [ "$s" = 1 ] && continue
+      train_arm "$ARM" "$s"
+    done
+    if [[ "$ARM" == stop* ]] && [ "$DRY_RUN" != 1 ]; then
+      python - "${ARM#stop}" <<'PY' 2>&1 | tee -a "$STATUS"; [ "${PIPESTATUS[0]}" = 0 ] || stop "CP1 回放的中途 adapter 和训练日志对不上"
+import json, sys
+from evidenceloop.harness.backends import weights_fingerprint
+k = sys.argv[1]
+log = json.load(open("runs/CP1_probe/train_log.json", encoding="utf-8"))
+ok = weights_fingerprint(f"runs/CP1_probe/adapter_step{k}") == log.get("checkpoints", {}).get(k)
+print(f"CP1 回放第 {k} 步的 adapter：{'和日志一致' if ok else '和日志不一致'}")
+sys.exit(0 if ok else 1)
+PY
+    fi
+    for s in "${SEEDS[@]}"; do
+      ensure_wc "$s" && eval_row "F$s" "$EVAL_TASKS" "runs/WC$s/merged" "$(adapter_of "$s")" test_ood test_id
       drop_wc "$s"
     done
     for split in test_ood test_id; do

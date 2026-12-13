@@ -98,3 +98,11 @@ def test_per_token_logps_sum_to_minus_the_sft_loss_and_every_token_has_a_class(t
             classes = probe.token_classes(tokenizer, ex["input_ids"][ex["n_prompt"]:])
             assert len(classes) == ex["n_supervised"] and set(classes) <= set(probe.CLASSES)
             assert "structure" in classes and "other" in classes
+
+
+def test_stop_after_is_the_saved_checkpoint_of_the_full_run(tiny):  # noqa: F811
+    full = _train(tiny, "full_save", save_steps=[2])
+    short = _train(tiny, "stop2", stop_after=2)
+    assert len(short["steps"]) == 2
+    assert [s["lr"] for s in short["steps"]] == [s["lr"] for s in full["steps"][:2]], "the schedule of the full run"
+    assert short["adapter_fingerprint"] == full["checkpoints"]["2"]
