@@ -14,6 +14,15 @@
    non-finite loss or too many skipped steps. train_log.json has the same fields, plus beta, the reference
    log-probabilities, and per step the mean log-probabilities of both sides and how many pairs moved toward
    the chosen reply relative to the reference.
+
+D19/D20 (drafts) add four options, all off by default. Off, a run is what it was before they existed, bit for bit
+(tests/test_dpo_probe.py and the replay check in D19):
+  probe       read fixed probes every probe_every steps (train/probe.py); changes nothing in training
+  save_steps  also save the adapter after these steps (to evaluate stopping early without training again)
+  sft_weight  add sft_weight times the NLL of the chosen replies, averaged over the chosen tokens of the step:
+              TRL's loss_type=["sigmoid", "sft"] with loss_weights=[1, sft_weight] (RPO, arXiv 2404.19733)
+  dpop_lambda DPO-Positive (arXiv 2402.13228): the margin loses lambda * max(0, log ref(chosen) - log pi(chosen))
+              inside the log-sigmoid, so a chosen reply that falls below the reference is penalised
 """
 
 from __future__ import annotations
@@ -52,6 +61,13 @@ class DPOConfig:
     seed: int = 0
     gradient_checkpointing: bool = True
     fp32: bool = False
+    # D19/D20 drafts; the defaults leave the D16 run unchanged
+    probe: str | None = None
+    probe_every: int = 5
+    probe_steps: list[int] = field(default_factory=list)  # read at these steps too
+    save_steps: list[int] = field(default_factory=list)
+    sft_weight: float = 0.0
+    dpop_lambda: float = 0.0
 
 
 def build_pair(tokenizer: Any, pair: dict[str, Any], max_len: int) -> tuple[dict[str, Any] | None, str | None]:
@@ -83,11 +99,16 @@ def prepare_pairs(tokenizer: Any, pairs: list[dict[str, Any]], max_len: int) -> 
     return examples, skipped
 
 
-def dpo_loss(policy_chosen: Any, policy_rejected: Any, ref_chosen: Any, ref_rejected: Any, beta: float) -> Any:
-    """The DPO loss of one pair. The four arguments are log-probabilities of whole replies (sums over tokens)."""
+def dpo_loss(policy_chosen: Any, policy_rejected: Any, ref_chosen: Any, ref_rejected: Any, beta: float,
+             dpop_lambda: float = 0.0) -> Any:
+    """The DPO loss of one pair. The four arguments are log-probabilities of whole replies (sums over tokens).
+    With dpop_lambda > 0, DPO-Positive's penalty (Pal et al. 2024, eq. 3): the margin loses
+    dpop_lambda * max(0, ref_chosen - policy_chosen) before beta scales it."""
     import torch
 
     margin = (policy_chosen - ref_chosen) - (policy_rejected - ref_rejected)
+    if dpop_lambda:
+        margin = margin - dpop_lambda * torch.clamp(ref_chosen - policy_chosen, min=0)
     return -torch.nn.functional.logsigmoid(beta * margin)
 
 
@@ -146,6 +167,11 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
     data_sha256, base_fingerprint, git = _sha256_file(cfg.data), weights_fingerprint(cfg.base), git_state()
     steps: list[dict[str, Any]] = []
     reference: dict[str, Any] = {}
+    probe = None
+    if cfg.probe:
+        from evidenceloop.train.probe import Probe
+        probe = Probe(tokenizer, cfg.probe, cfg.max_len)
+    checkpoints: dict[str, str | None] = {}
 
     def peak_gb() -> float | None:
         return round(torch.cuda.max_memory_allocated() / 2**30, 2) if device == "cuda" else None
@@ -179,6 +205,8 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
             "seconds": round(time.time() - began, 1),
             "reference": reference,
             "steps": steps,
+            **({"probe": {**probe.describe(), "readings": probe.readings}} if probe else {}),
+            **({"checkpoints": checkpoints} if cfg.save_steps else {}),
             **extra,
         }
         with open(log_path, "w", encoding="utf-8") as fh:
@@ -208,6 +236,8 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
           f"{reference['mean_logp_rejected']:.2f}，其中 {reference['chosen_more_likely']} 对 chosen 的概率本来就更高，"
           f"用时 {reference['seconds']} 秒", flush=True)
 
+    if probe:
+        print(f"探针第 0 步：{_probe_line(probe.read(model, 0, device, use_fp16, cfg.beta))}", flush=True)
     model.train()
     for step, window in enumerate(windows):
         lr = cfg.lr * lr_factor(step, len(windows), cfg.warmup_steps)
@@ -215,10 +245,15 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
             group["lr"] = lr
         loss_sum = chosen_sum = rejected_sum = 0.0
         improved = 0
+        chosen_tokens = sum(examples[i]["chosen"]["n_supervised"] for i in window)
         for i in window:
             chosen, rejected = pair_logps(causal_lm, examples[i], device, use_fp16)
-            loss = dpo_loss(chosen, rejected, ref[i][0], ref[i][1], cfg.beta)
-            scaler.scale(loss / len(window)).backward()
+            loss = dpo_loss(chosen, rejected, ref[i][0], ref[i][1], cfg.beta, cfg.dpop_lambda)
+            if cfg.sft_weight:
+                # the NLL of the chosen tokens, averaged over all chosen tokens of the step, as TRL's "sft" term
+                scaler.scale(loss / len(window) - cfg.sft_weight * chosen / chosen_tokens).backward()
+            else:
+                scaler.scale(loss / len(window)).backward()
             loss_sum += loss.item()
             chosen_sum += chosen.item()
             rejected_sum += rejected.item()
@@ -244,7 +279,21 @@ def train(cfg: DPOConfig) -> dict[str, Any]:
         skipped_steps = sum(s["overflow_skipped"] for s in steps)
         if skipped_steps > MAX_SKIPPED:
             stop(f"已有 {skipped_steps} 步因梯度溢出被跳过（上限 {MAX_SKIPPED}）：加 --fp32 重新训练")
+        if probe and ((step + 1) % cfg.probe_every == 0 or step + 1 in cfg.probe_steps or step + 1 == len(windows)):
+            print(f"探针第 {step + 1} 步：{_probe_line(probe.read(model, step + 1, device, use_fp16, cfg.beta))}",
+                  flush=True)
+        if step + 1 in cfg.save_steps:
+            path = os.path.join(cfg.out, f"adapter_step{step + 1}")
+            model.save_pretrained(path)
+            checkpoints[str(step + 1)] = weights_fingerprint(path)
 
     adapter_dir = os.path.join(cfg.out, "adapter")
     model.save_pretrained(adapter_dir)
     return write_log(adapter_dir=adapter_dir, adapter_fingerprint=weights_fingerprint(adapter_dir))
+
+
+def _probe_line(reading: dict[str, Any]) -> str:
+    c, r, g = reading["logp_chosen"], reading["logp_rejected"], reading["generation"]
+    return (f"loss {reading['loss']:.4f}  chosen {c['all']:.2f}（结构 {c['structure']:.2f} 参数值 {c['value']:.2f} "
+            f"其余 {c['other']:.2f}）  rejected {r['all']:.2f}  生成：合法调用 {g['valid_call']}，"
+            f"不合法 {g['invalid_call']}，没有调用 {g['no_call']}")

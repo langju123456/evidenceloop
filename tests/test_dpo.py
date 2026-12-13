@@ -61,7 +61,10 @@ def test_the_settings_are_sfts_except_what_d16_changes():
     assert dpo["beta"] == 0.1 and dpo["epochs"] == 1 and dpo["grad_accum"] == 8
     for key in set(dpo) & set(sft) - {"epochs", "grad_accum"}:
         assert dpo[key] == sft[key], key
-    assert set(dpo) - set(sft) == {"beta"} and set(sft) - set(dpo) == {"merge_out"}
+    # D19/D20 drafts add options that are off by default (off, the D16 run is unchanged: tests/test_dpo_probe.py)
+    off = {"probe": None, "probe_every": 5, "probe_steps": [], "save_steps": [], "sft_weight": 0.0, "dpop_lambda": 0.0}
+    assert {k: dpo[k] for k in off} == off
+    assert set(dpo) - set(sft) == {"beta"} | set(off) and set(sft) - set(dpo) == {"merge_out"}
 
 
 def test_d16_step_counts_match_c():

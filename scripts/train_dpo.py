@@ -10,6 +10,10 @@
   python scripts/merge_lora.py --train-log runs/C1/train_log.json --out runs/WC1/merged
   python scripts/train_dpo.py --base runs/WC1/merged --data data/stage5/prefs_s1.trl.jsonl --seed 1 --out runs/CP1
 
+  # D19 replay of CP1 with probes, and adapters kept at steps 8, 12, 20 (D20's early-stopping arm)
+  python scripts/train_dpo.py --base runs/WC1/merged --data data/stage5/prefs_s1.trl.jsonl --seed 1 --out runs/CP1_probe \
+      --probe data/stage6/probe_s1.json --probe-steps 1 2 3 7 8 --save-steps 8 12 20
+
 The reference model is --base itself: its log-probabilities are computed once, with the new adapter disabled.
 The loss, where it is computed and what gets logged are explained in src/evidenceloop/train/dpo.py. The settings
 below are the defaults; D16 fixes the ones used for the formal runs.
@@ -40,12 +44,21 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-gradient-checkpointing", action="store_true")
     ap.add_argument("--fp32", action="store_true", help="train in fp32 even on a GPU")
+    # D19/D20 drafts, all off by default (off, the run is the D16 run bit for bit)
+    ap.add_argument("--probe", help="a probe file from el stage6 build: read it every --probe-every steps")
+    ap.add_argument("--probe-every", type=int, default=5)
+    ap.add_argument("--probe-steps", type=int, nargs="*", default=[], help="read the probes after these steps too")
+    ap.add_argument("--save-steps", type=int, nargs="*", default=[], help="also keep the adapter after these steps")
+    ap.add_argument("--sft-weight", type=float, default=0.0, help="weight of the chosen NLL term (TRL's sft)")
+    ap.add_argument("--dpop-lambda", type=float, default=0.0, help="DPO-Positive penalty weight")
     args = ap.parse_args()
     cfg = DPOConfig(
         base=args.base, data=args.data, out=args.out, beta=args.beta, lr=args.lr, epochs=args.epochs, rank=args.rank,
         alpha=args.alpha, dropout=args.dropout, target_modules=args.target_modules.split(","),
         grad_accum=args.grad_accum, warmup_steps=args.warmup_steps, max_len=args.max_len, max_steps=args.max_steps,
         seed=args.seed, gradient_checkpointing=not args.no_gradient_checkpointing, fp32=args.fp32,
+        probe=args.probe, probe_every=args.probe_every, probe_steps=args.probe_steps, save_steps=args.save_steps, sft_weight=args.sft_weight,
+        dpop_lambda=args.dpop_lambda,
     )
     log = train(cfg)
     summary = {k: log.get(k) for k in ("pairs", "skipped", "optimizer_steps", "skipped_steps", "sequences_per_epoch",
