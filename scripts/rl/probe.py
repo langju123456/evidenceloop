@@ -121,10 +121,13 @@ class MLXSampler(_Base):
         from mlx_lm.sample_utils import make_sampler
 
         self.mx, self._step, self._make_sampler = mx, generate_step, make_sampler
-        self.model, self.tokenizer = load(model, adapter_path=adapter)
+        self.model, wrapper = load(model, adapter_path=adapter)
+        # mlx_lm wraps the Hugging Face tokenizer; chat templates and TRL's template check want the original
+        self.tokenizer = getattr(wrapper, "_tokenizer", wrapper)
         self.template = chat_template_for(self.tokenizer, render)
         self.model_name, self.adapter, self.render, self.max_tokens = model, adapter, render, max_tokens
-        self.eos = set(getattr(self.tokenizer, "eos_token_ids", None) or [self.tokenizer.eos_token_id])
+        self.eos = set(getattr(wrapper, "eos_token_ids", None) or [self.tokenizer.eos_token_id])
+        self.eos.add(self.tokenizer.convert_tokens_to_ids("<|im_end|>"))
         self.token_entropies = []
 
     def generate_batch(self, batch, tools):
@@ -296,7 +299,30 @@ def summarise(greedy: list[dict[str, Any]], groups: dict[str, list[dict[str, Any
     return out
 
 
+def summarise_greedy(greedy: list[dict[str, Any]]) -> dict[str, Any]:
+    """--samples 0: greedy pass@1 only (used to compare the two renders on the same tasks)."""
+    def part(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"tasks": len(rows), "pass1_greedy": sum(r["success"] for r in rows) / max(len(rows), 1),
+                "pass1_greedy_v016": sum(r["success_v016"] for r in rows) / max(len(rows), 1),
+                "mean_phi_end_greedy": sum(r["phi_end"] for r in rows) / max(len(rows), 1)}
+    out = {"all": part(greedy)}
+    for bucket in sorted({r["bucket"] for r in greedy}):
+        out[bucket] = part([r for r in greedy if r["bucket"] == bucket])
+    out["entropy"] = None
+    return out
+
+
 def render_md(summary: dict[str, Any], meta: dict[str, Any]) -> str:
+    if not meta["group"]:
+        lines = [f"# 探测结果（{meta['backend']['backend']}，render={meta['render']}，只跑贪心）", "",
+                 f"任务 {meta['n_tasks']} 个（{meta['tasks']}），每题贪心 1 次，最多 {meta['max_turns']} 轮。"
+                 f"判分 ver-0.1.7（括号内 ver-0.1.6）。用时 {meta['seconds']:.0f} 秒。", "",
+                 "| 部分 | 任务 | 贪心 pass@1 | 平均 Φ终 |", "|---|---:|---:|---:|"]
+        for name, s in summary.items():
+            if name != "entropy":
+                lines.append(f"| {name} | {s['tasks']} | {s['pass1_greedy']:.1%}（{s['pass1_greedy_v016']:.1%}） | "
+                             f"{s['mean_phi_end_greedy']:.3f} |")
+        return "\n".join(lines) + "\n"
     lines = [f"# 探测结果（{meta['backend']['backend']}，render={meta['render']}）", "",
              f"任务 {meta['n_tasks']} 个（{meta['tasks']}），每题贪心 1 次 + 温度 {meta['temperature']} 采样 {GROUP} 次，"
              f"最多 {meta['max_turns']} 轮。判分 ver-0.1.7（括号内 ver-0.1.6）。用时 {meta['seconds']:.0f} 秒。", "",
@@ -358,20 +384,25 @@ def run(a: argparse.Namespace, backend: Any = None) -> dict[str, Any]:
     backend.set_sampling(0.0, 0)
     greedy_traces = run_episodes(tasks, backend, max_turns=a.max_turns, attempt_seed=0)
     greedy = grade(greedy_traces, privates)
-    groups: dict[str, list[dict[str, Any]]] = {t["task_id"]: [] for t in tasks}
+    t_greedy = time.time() - t0
+    n_samples = GROUP if a.samples is None else a.samples
+    print(f"[probe] greedy: {len(tasks)} episodes in {t_greedy:.0f} s ({t_greedy / max(len(tasks), 1):.1f} s each); "
+          f"{n_samples} sampled rounds left, about {t_greedy * n_samples / 60:.0f} min", flush=True)
+    groups: dict[str, list[dict[str, Any]]] = {t["task_id"]: [] for t in tasks} if n_samples else {}
     entropies: list[float] = []
     sampled_traces = []
-    for k in range(GROUP):
+    for k in range(n_samples):
         backend.set_sampling(a.temperature, 1 + k)
         traces = run_episodes(tasks, backend, max_turns=a.max_turns, attempt_seed=0)
         entropies += backend.token_entropies
         sampled_traces += traces
         for row in grade(traces, privates):
             groups[row["task_id"]].append(row)
-    summary = summarise(greedy, groups, entropies)
+        print(f"[probe] sampled round {k + 1}/{n_samples} done, {time.time() - t0:.0f} s so far", flush=True)
+    summary = summarise(greedy, groups, entropies) if n_samples else summarise_greedy(greedy)
     meta = {"backend": backend.describe(), "render": getattr(backend, "render", "n/a"), "tasks": a.tasks,
             "n_tasks": len(tasks), "temperature": a.temperature, "max_turns": a.max_turns,
-            "seconds": time.time() - t0, "group": GROUP}
+            "seconds": time.time() - t0, "group": n_samples}
     with open(os.path.join(a.out, "summary.json"), "w", encoding="utf-8") as fh:
         json.dump({"meta": meta, "summary": summary}, fh, ensure_ascii=False, indent=1)
     with open(os.path.join(a.out, "summary.md"), "w", encoding="utf-8") as fh:
@@ -400,6 +431,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--private", default="data/rl/ood_train.private.jsonl")
     r.add_argument("--n-tasks", type=int, default=100)
     r.add_argument("--temperature", type=float, default=1.0)
+    r.add_argument("--samples", type=int, default=None, help=f"sampled attempts per task (default {GROUP}; 0 = greedy only)")
     r.add_argument("--max-turns", type=int, default=12)
     r.add_argument("--max-tokens", type=int, default=512)
     r.add_argument("--noise", type=float, default=0.3, help="scripted backend only")

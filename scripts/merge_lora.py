@@ -19,6 +19,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--train-log", required=True, help="the train_log.json written next to the adapter")
     ap.add_argument("--adapter", help="where the adapter is now, if it moved (default: the path in the log)")
+    ap.add_argument("--base", help="where the base model is now, if it moved (default: the path in the log)")
+    ap.add_argument("--ignore-base-fingerprint", action="store_true",
+                    help="merge even if the base's fingerprint differs from the log (e.g. W re-merged with other library "
+                         "versions on another machine); the new fingerprint is printed, use it only for probes")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     with open(args.train_log, encoding="utf-8") as fh:
@@ -28,9 +32,11 @@ def main() -> None:
         raise SystemExit(f"找不到 adapter 目录 {adapter}（用 --adapter 指定）")
     if weights_fingerprint(adapter) != log["adapter_fingerprint"]:
         raise SystemExit(f"{adapter} 和训练日志里记的 adapter 不是同一个")
-    base = log["config"]["base"]
+    base = args.base or log["config"]["base"]
     if log.get("base_fingerprint") and weights_fingerprint(base) != log["base_fingerprint"]:
-        raise SystemExit(f"{base} 不是训练这个 adapter 时用的那份基座（例如 W 被重新合并过），不能合并")
+        if not args.ignore_base_fingerprint:
+            raise SystemExit(f"{base} 不是训练这个 adapter 时用的那份基座（例如 W 被重新合并过），不能合并")
+        print(f"注意：{base} 的指纹是 {weights_fingerprint(base)}，训练时记的是 {log['base_fingerprint']}；按 --ignore-base-fingerprint 继续")
 
     import torch
 

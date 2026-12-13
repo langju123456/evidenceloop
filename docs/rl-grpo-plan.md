@@ -100,7 +100,7 @@
 ## 6. 还没做、需要 GPU 或你的机器的
 
 1. 真分词器自检：在 Mac 上跑 `python scripts/rl/selfcheck.py --model Qwen/Qwen3-1.7B`（这里连不上 huggingface.co）。
-2. 探针真跑（第 4.3 节），看同组奖励相同的比例和熵，再决定要不要上 9,600 条。
+2. 探针真跑（第 4.3 节），看同组奖励相同的比例和熵，再决定要不要上 9,600 条。Mac 上一条命令：`bash scripts/rl/probe_mac.sh`（合并 C1、生成并核对 OOD 训练集、两种写法各跑一遍，结果在 runs/probe_mac/report.md）。
 3. 合并 SFT LoRA 要用 peft；这台机器没装（它在项目依赖列表里，装之前要你同意），GPU 机器上照常装。
 
 ## 7. 怎么跑
