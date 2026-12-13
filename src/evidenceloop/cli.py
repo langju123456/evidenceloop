@@ -690,7 +690,8 @@ def cmd_stage6_build(args: argparse.Namespace) -> None:
 
 
 def cmd_stage6_screen(args: argparse.Namespace) -> None:
-    """D20 draft: the screening rule on calib_ood. Exit 0 with a pick, 3 without one."""
+    """D20 draft: the screening rule on calib_ood. Exit 0 with a pick, 3 without one, 4 when the pick has no control
+    (sftc) row to be measured against: the three-seed run must not start in either case."""
     from evidenceloop.data import stage6
 
     rows = {}
@@ -708,6 +709,47 @@ def cmd_stage6_screen(args: argparse.Namespace) -> None:
         _write_text(args.out, text)
     if not result["pick"]:
         sys.exit(3)
+    if result["control_missing"]:
+        sys.exit(4)
+
+
+def cmd_stage6_align(args: argparse.Namespace) -> None:
+    """D20 draft: per seed, is the SFT control matched to the fix arm? Read from the two training logs of each seed
+    (--logs SEED=DPO_LOG,SFT_LOG; for stop<k> on seed 1 the DPO log is the CP1 replay's). Exit 1 when any of
+    --seeds has no logs or is not matched: then the comparison gives no main verdict."""
+    from evidenceloop.data import stage6
+
+    record = {}
+    if args.record and os.path.exists(args.record):
+        with open(args.record, encoding="utf-8") as fh:
+            record = json.load(fh).get("per_seed", {})
+    control = stage6.control_for(args.arm)
+    given = {}
+    for item in args.logs:
+        seed, _, paths = item.partition("=")
+        dpo_path, _, sft_path = paths.partition(",")
+        if not (seed.isdigit() and dpo_path and sft_path):
+            sys.exit(f"--logs 要写成 种子=DPO日志,SFT日志：{item}")
+        given[int(seed)] = (dpo_path, sft_path)
+    results = {}
+    for seed in args.seeds:
+        if seed not in given:
+            results[seed] = {"problems": ["没有给这个种子的训练日志"], "facts": {}}
+            continue
+        missing = [p for p in given[seed] if not os.path.exists(p)]
+        if missing:
+            results[seed] = {"problems": [f"找不到训练日志：{', '.join(missing)}"], "facts": {}}
+            continue
+        logs = []
+        for path in given[seed]:
+            with open(path, encoding="utf-8") as fh:
+                logs.append(json.load(fh))
+        results[seed] = stage6.alignment(args.arm, seed, logs[0], logs[1], record.get(str(seed)))
+    text = stage6.render_alignment(results, args.arm, control)
+    _write_text(args.out, text)
+    print(text)
+    if any(r["problems"] for r in results.values()):
+        sys.exit(1)
 
 
 def cmd_stage6_probe_report(args: argparse.Namespace) -> None:
@@ -731,7 +773,8 @@ def cmd_stage6_compare(args: argparse.Namespace) -> None:
     from evidenceloop.report.compare import STAGE6, render
 
     expected = args.expected_n or FREEZE_SIZES[args.split]
-    text = render(args.split, _rows(args.row), expected, args.title, args.resamples, design=STAGE6)
+    text = render(args.split, _rows(args.row), expected, args.title, args.resamples, design=STAGE6,
+                  blocked=tuple(args.blocked))
     _write_text(args.out, text)
     print(text)
 
@@ -995,16 +1038,25 @@ def main(argv: list[str] | None = None) -> None:
     s6screen.add_argument("--baseline", default="C")
     s6screen.add_argument("--out")
     s6screen.set_defaults(func=cmd_stage6_screen)
+    s6align = stage6_cmd.add_parser("align", help="D20 draft: is the SFT control matched to the fix arm, seed by seed")
+    s6align.add_argument("--arm", required=True, help="the fix arm F, e.g. nll or stop8")
+    s6align.add_argument("--logs", action="append", default=[], help="SEED=F's train_log.json,the control's train_log.json")
+    s6align.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
+    s6align.add_argument("--record", default="configs/stage6.json", help="per-seed data hashes from el stage6 build")
+    s6align.add_argument("--out", required=True)
+    s6align.set_defaults(func=cmd_stage6_align)
     s6probe = stage6_cmd.add_parser("probe-report", help="D19 draft: probe readings of the replays and their verdicts")
     s6probe.add_argument("--log", action="append", required=True, help="NAME=train_log.json of a replay with probes")
     s6probe.add_argument("--out", required=True)
     s6probe.set_defaults(func=cmd_stage6_probe_report)
-    s6cmp = stage6_cmd.add_parser("compare", help="D20 draft: the fix arm against C and CP, paired by seed")
+    s6cmp = stage6_cmd.add_parser("compare", help="D20 draft: the fix arm against its SFT control S, C and CP, paired by seed")
     s6cmp.add_argument("--split", required=True, choices=["test_ood", "test_id"])
     s6cmp.add_argument("--row", action="append", required=True, help="ARM=evals.jsonl or ARM:SEED=evals.jsonl")
     s6cmp.add_argument("--expected-n", type=int, default=0)
     s6cmp.add_argument("--resamples", type=int, default=10_000)
     s6cmp.add_argument("--title")
+    s6cmp.add_argument("--blocked", action="append", default=[],
+                       help="a reason, found outside the evaluations, that withholds the main verdict (e.g. unmatched control)")
     s6cmp.add_argument("--out", required=True)
     s6cmp.set_defaults(func=cmd_stage6_compare)
     export = sub.add_parser("export").add_subparsers(dest="action", required=True).add_parser("sft")

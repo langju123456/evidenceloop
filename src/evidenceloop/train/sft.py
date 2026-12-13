@@ -58,6 +58,7 @@ class TrainConfig:
     seed: int = 0
     gradient_checkpointing: bool = True
     fp32: bool = False
+    stop_after: int = 0  # D20: stop after this step and save the adapter there; the learning-rate schedule is unchanged
 
 
 def _render(tokenizer: Any):
@@ -218,6 +219,8 @@ def train(cfg: TrainConfig) -> dict[str, Any]:
     scaler = grad_scaler(use_fp16)
     causal_lm = model.get_base_model()
     windows = plan_windows(len(examples), cfg.epochs, cfg.grad_accum, cfg.seed, cfg.max_steps)
+    if cfg.stop_after and not 0 < cfg.stop_after <= len(windows):
+        raise SystemExit(f"--stop-after {cfg.stop_after} 不在 1–{len(windows)} 步之间")
     os.makedirs(cfg.out, exist_ok=True)
     log_path = os.path.join(cfg.out, "train_log.json")
     data_sha256, base_fingerprint, git = _sha256_file(cfg.data), weights_fingerprint(cfg.base), git_state()
@@ -295,6 +298,9 @@ def train(cfg: TrainConfig) -> dict[str, Any]:
         skipped_steps = sum(s["overflow_skipped"] for s in steps)
         if skipped_steps > MAX_SKIPPED:
             stop(f"已有 {skipped_steps} 步因梯度溢出被跳过（上限 {MAX_SKIPPED}）：加 --fp32 重新训练")
+        if cfg.stop_after and step + 1 == cfg.stop_after:
+            print(f"第 {step + 1} 步停下（stop_after），学习率仍按 {len(windows)} 步的安排", flush=True)
+            break
 
     adapter_dir = os.path.join(cfg.out, "adapter")
     model.save_pretrained(adapter_dir)
