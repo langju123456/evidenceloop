@@ -222,8 +222,9 @@ def screen(rows: dict[str, list[dict[str, Any]]], baseline: str = "C", control: 
     listed cheapest first). No eligible row: no pick, and the three-seed run does not start.
 
     The control (sftc) is reported next to the candidates but is never eligible: it is the baseline the three-seed
-    run measures the pick against. Without it the result says so (`control_missing`) and the three-seed run must not
-    start. Rows must be the same tasks (same task ids), else ValueError."""
+    run measures the pick against. Without it there is no pick at all (`pick` is None, `control_missing` is True;
+    the row the rule would have chosen is only named as `leader`), so nothing downstream can read a pick from it.
+    Rows must be the same tasks (same task ids), else ValueError."""
     if baseline not in rows:
         raise ValueError(f"没有基线 {baseline} 的评测")
     table = {name: _summary(evals) for name, evals in rows.items()}
@@ -236,11 +237,12 @@ def screen(rows: dict[str, list[dict[str, Any]]], baseline: str = "C", control: 
     candidates = [name for name in rows if name not in (baseline, control) and not name.startswith(control + "_")]
     eligible = [name for name in candidates if table[name]["success"] >= base["success"]
                 and table[name]["schema_error"] <= base["schema_error"] + SCHEMA_SLACK]
-    pick = max(eligible, key=lambda name: table[name]["success"], default=None)  # max keeps the first on ties
+    leader = max(eligible, key=lambda name: table[name]["success"], default=None)  # max keeps the first on ties
+    control_missing = control not in rows
     for s in table.values():
         del s["task_ids"]
     return {"baseline": baseline, "control": control, "table": table, "candidates": candidates, "eligible": eligible,
-            "pick": pick, "control_missing": control not in rows}
+            "pick": None if control_missing else leader, "leader": leader, "control_missing": control_missing}
 
 
 def render_screen(result: dict[str, Any], title: str = "阶段六：calib_ood 上的筛选（D20 草稿）") -> str:
@@ -257,10 +259,15 @@ def render_screen(result: dict[str, Any], title: str = "阶段六：calib_ood �
     lines += ["", f"规则：成功数不少于 {base}，schema_error 不比 {base} 多 {SCHEMA_SLACK} 道以上；符合的 DPO 臂里取成功数最多的，"
               "一样多取先列出的（先列便宜的）。只有一个种子、150 道题，只用来挑臂，不下结论。",
               f"{control} 是三种子阶段的配对对照（目标增量 F − {control}），不参加筛选，也不能被挑中。", ""]
-    lines.append(f"挑中：{result['pick']}" if result["pick"] else "没有一个 DPO 臂符合：不跑三种子，如实报告。")
     if result["control_missing"]:
-        lines.append(f"对照 {control} 没有 calib_ood 的评测：三种子阶段不能开始（先补跑 {control}）。")
-    elif result["pick"]:
+        lines.append(f"不挑臂：对照 {control} 没有 calib_ood 的评测，三种子阶段不能开始（先补跑 {control}，再重新筛选）。")
+        if result["leader"]:
+            lines.append(f"（只作描述）按规则成绩最好的 DPO 臂是 {result['leader']}，没有对照不算挑中。")
+        else:
+            lines.append("（只作描述）也没有一个 DPO 臂符合规则。")
+        return "\n".join(lines) + "\n"
+    lines.append(f"挑中：{result['pick']}" if result["pick"] else "没有一个 DPO 臂符合：不跑三种子，如实报告。")
+    if result["pick"]:
         p, c = result["table"][result["pick"]], result["table"][control]
         lines.append(f"（只作描述）{result['pick']} − {control}：{p['success'] - c['success']:+d} 道，一个种子，不下结论。")
     return "\n".join(lines) + "\n"
@@ -268,22 +275,53 @@ def render_screen(result: dict[str, Any], title: str = "阶段六：calib_ood �
 
 # ---- D20: is the matched SFT control really matched? Read from the two training logs of one seed --------------------
 
-def _effective_steps(log: dict[str, Any], k: int) -> int:
-    """How many optimizer steps the evaluated adapter has: k for an early stop (a --stop-after run, or the adapter a
-    full run kept at step k), else every step the log ran."""
-    return k if k else log.get("optimizer_steps", len(log.get("steps", [])))
+def _execution_problems(name: str, log: dict[str, Any], expected_steps: int, size_key: str, sizes: list[int],
+                        curve: list[float]) -> list[str]:
+    """What the log says actually ran, held against what had to run: exactly `expected_steps` optimizer steps,
+    numbered 1..n with no gap or repeat, each with the planned size and the planned learning rate, no update
+    skipped by the fp16 scaler, no abort, and counters that agree with the step list. Any of these failing means the
+    evaluated adapter is not the planned one, so no verdict."""
+    problems = []
+    steps = log.get("steps")
+    if not isinstance(steps, list):
+        return [f"{name} 日志没有逐步记录"]
+    if log.get("aborted"):
+        problems.append(f"{name} 训练中途停下了：{log.get('aborted')}")
+    if [s.get("step") if isinstance(s, dict) else None for s in steps] != list(range(1, len(steps) + 1)):
+        problems.append(f"{name} 逐步记录的步号不是 1 到 {len(steps)} 连续不重复")
+    if log.get("optimizer_steps") != len(steps):
+        problems.append(f"{name} 记的 optimizer_steps 是 {log.get('optimizer_steps')}，逐步记录有 {len(steps)} 步")
+    if len(steps) != expected_steps:
+        problems.append(f"{name} 实际训了 {len(steps)} 步，应训 {expected_steps} 步（截短、中止或多训都不行）")
+    flagged = [i + 1 for i, s in enumerate(steps) if not isinstance(s, dict) or s.get("overflow_skipped") is not False]
+    if flagged:
+        problems.append(f"{name} 第 {', '.join(map(str, flagged[:5]))} 步的更新被跳过了（或没有记是否跳过）")
+    if log.get("skipped_steps") != 0:
+        problems.append(f"{name} 记的 skipped_steps 是 {log.get('skipped_steps')}，应为 0")
+    ran = [s for s in steps if isinstance(s, dict)][:len(sizes)]
+    if [s.get(size_key) for s in ran] != sizes[:len(ran)]:
+        problems.append(f"{name} 每步的样本数和计划不一样（尾批应为 {sizes[-1]}）")
+    if [s.get("lr") for s in ran] != curve[:len(ran)]:
+        problems.append(f"{name} 的学习率和 {len(curve)} 步的完整安排不一样")
+    return problems
 
 
 def alignment(arm: str, seed: int, dpo_log: dict[str, Any], sft_log: dict[str, Any],
-              record: dict[str, Any] | None = None) -> dict[str, Any]:
+              record: dict[str, Any] | None) -> dict[str, Any]:
     """Whether the control run `sft_log` is matched to fix-arm run `dpo_log` on this seed, from the logs alone.
 
-    Matched: the SFT examples are the chosen side of exactly the DPO pairs (count, and the record's file hashes when
-    given); nothing skipped on either side; the same seed, epochs, grad_accum, warm-up and base learning rate; so
-    the same plan of windows (train/sft.py's plan_windows: same order, same per-step sizes, same tail batch); the
-    same planned number of steps and the same full learning-rate curve; the same start model; for stop<k> both stop
-    at k. Nothing is assumed about the seed's pair count: 407 / 51 steps on seed 1 is read, not written in.
-    Returns {"problems": [...], "facts": {...}, "unaligned": [...]}; problems empty means matched."""
+    Matched: the SFT examples are the chosen side of exactly the DPO pairs (count, and the seed's record in
+    configs/stage6.json: both data hashes and the sample count; no record means not checked, so not matched);
+    nothing skipped on either side; the same seed, epochs, grad_accum, warm-up and base learning rate; so the same
+    plan of windows (train/sft.py's plan_windows: same order, same per-step sizes, same tail batch); the same planned
+    number of steps and the same full learning-rate curve; the same start model.
+
+    What actually ran is checked too, not only the plan (`_execution_problems`): a full arm ran every planned step
+    on both sides; stop<k> ran exactly k on the SFT side and, on the DPO side, either exactly k (--stop-after k) or
+    every planned step of a full run that saved the adapter at step k (the seed-1 CP1 replay); no skipped update,
+    no abort, step numbers and counters consistent. Nothing is assumed about the seed's pair count: 407 / 51 steps
+    on seed 1 is read, not written in. Returns {"problems": [...], "facts": {...}, "unaligned": [...]}; problems
+    empty means matched."""
     from ..train.sft import lr_factor, steps_for
 
     _, k = parse_arm(arm)
@@ -295,12 +333,14 @@ def alignment(arm: str, seed: int, dpo_log: dict[str, Any], sft_log: dict[str, A
         problems.append(f"SFT 样本数 {n_sft} 和偏好对数 {n_dpo} 不一样")
     if dpo_log.get("skipped") or sft_log.get("skipped"):
         problems.append(f"有样本因为太长被跳过（DPO {dpo_log.get('skipped')}，SFT {sft_log.get('skipped')}）：顺序不再对齐")
-    if record:
-        if dpo_log.get("data_sha256") != record.get("pairs_sha256"):
-            problems.append("DPO 的训练数据不是这个种子记录的偏好对")
-        if sft_log.get("data_sha256") != record.get("chosen_sft_sha256"):
-            problems.append("SFT 的训练数据不是这个种子的 chosen（configs/stage6.json）")
-        if record.get("chosen_sft_samples") not in (None, n_sft):
+    if not record:
+        problems.append("没有这个种子的数据记录（configs/stage6.json 的 per_seed）：训练数据的哈希没有核对")
+    else:
+        if not dpo_log.get("data_sha256") or dpo_log.get("data_sha256") != record.get("pairs_sha256"):
+            problems.append("DPO 的训练数据不是这个种子记录的偏好对（data_sha256 和 pairs_sha256 不一样）")
+        if not sft_log.get("data_sha256") or sft_log.get("data_sha256") != record.get("chosen_sft_sha256"):
+            problems.append("SFT 的训练数据不是这个种子的 chosen（data_sha256 和 chosen_sft_sha256 不一样）")
+        if record.get("chosen_sft_samples") != n_sft:
             problems.append(f"记录里 chosen 有 {record.get('chosen_sft_samples')} 条，SFT 日志是 {n_sft} 条")
     for key in ("seed", "epochs", "grad_accum", "warmup_steps", "lr", "max_steps"):
         if dcfg.get(key) != scfg.get(key):
@@ -318,31 +358,27 @@ def alignment(arm: str, seed: int, dpo_log: dict[str, Any], sft_log: dict[str, A
     for name, log in (("DPO", dpo_log), ("SFT", sft_log)):
         if log.get("planned_steps") != planned:
             problems.append(f"{name} 计划 {log.get('planned_steps')} 步，按 {n_dpo} 条、每步 {ga} 条应是 {planned} 步")
-    sft_stop = scfg.get("stop_after", 0) or 0
+    sft_stop, dpo_stop = scfg.get("stop_after", 0) or 0, dcfg.get("stop_after", 0) or 0
+    dpo_run = planned  # how many steps the DPO log must show
     if k:
         if sft_stop != k:
             problems.append(f"提前停止臂停在第 {k} 步，SFT 对照停在 {sft_stop or '最后一'} 步")
-        if dcfg.get("stop_after", 0) not in (0, k) or (not dcfg.get("stop_after") and k not in dcfg.get("save_steps", [])):
+        if dpo_stop == k:
+            dpo_run = k
+        elif dpo_stop == 0 and k in (dcfg.get("save_steps") or []):
+            if str(k) not in (dpo_log.get("checkpoints") or {}):
+                problems.append(f"DPO 整轮训练的日志里没有第 {k} 步存下的 adapter 指纹（checkpoints）")
+        else:
             problems.append(f"DPO 日志既没有停在第 {k} 步，也没有存第 {k} 步的 adapter")
-    elif sft_stop or dcfg.get("stop_after"):
-        problems.append(f"{arm} 不是提前停止臂，日志里却有 stop_after（DPO {dcfg.get('stop_after')}，SFT {sft_stop}）")
-    eff = _effective_steps(dpo_log, k)
+    elif sft_stop or dpo_stop:
+        problems.append(f"{arm} 不是提前停止臂，日志里却有 stop_after（DPO {dpo_stop}，SFT {sft_stop}）")
+    eff = k or planned  # optimizer steps in the evaluated adapter
     facts["evaluated_steps"] = eff
     sizes = [ga] * (planned - 1) + [tail]
     curve = [dcfg.get("lr", 0) * lr_factor(i, planned, dcfg.get("warmup_steps", 0)) for i in range(planned)]
     facts["lr_curve"] = {"first": curve[0], "peak": max(curve), "last": curve[-1], "points": planned}
-    for name, log, key in (("DPO", dpo_log, "pairs"), ("SFT", sft_log, "samples")):
-        steps = log.get("steps", [])[:eff]
-        if len(steps) < eff:
-            problems.append(f"{name} 日志只有 {len(steps)} 步，评测的 adapter 应有 {eff} 步")
-            continue
-        got_sizes = [s.get(key) for s in steps]
-        if got_sizes != sizes[:eff]:
-            problems.append(f"{name} 每步的样本数和计划不一样（尾批应为 {tail}）")
-        if [s.get("lr") for s in steps] != curve[:eff]:
-            problems.append(f"{name} 的学习率和 {planned} 步的完整安排不一样")
-    if sft_log.get("optimizer_steps") != eff:
-        problems.append(f"SFT 训了 {sft_log.get('optimizer_steps')} 步，评测的 DPO adapter 是 {eff} 步")
+    problems += _execution_problems("DPO", dpo_log, dpo_run, "pairs", sizes, curve)
+    problems += _execution_problems("SFT", sft_log, eff, "samples", sizes, curve)
     dsteps, ssteps = dpo_log.get("steps", [])[:eff], sft_log.get("steps", [])[:eff]
     facts["tokens"] = {"dpo_supervised": sum(s.get("supervised_tokens", 0) for s in dsteps),
                        "sft_supervised": sum(s.get("supervised_tokens", 0) for s in ssteps),
@@ -351,6 +387,63 @@ def alignment(arm: str, seed: int, dpo_log: dict[str, Any], sft_log: dict[str, A
     facts["seconds"] = {"dpo": dpo_log.get("seconds"), "dpo_reference": (dpo_log.get("reference") or {}).get("seconds"),
                         "sft": sft_log.get("seconds")}
     return {"problems": problems, "facts": facts, "unaligned": UNALIGNED}
+
+
+def credential_problems(credential: dict[str, Any], rows: dict[str, list[dict[str, Any]]],
+                        hashes: dict[str, str], arm: str | None = None) -> list[str]:
+    """Whether a screening credential (written by `el stage6 screen` only when it picked an arm and the control was
+    there) still stands for the calib_ood evaluations as they are now: the same rows with the same file hashes, the
+    rule recomputed on them gives the same pick with the control present, and `arm`, when given, is that pick. An
+    old report, a credential from other files, or an arm named by hand that the screen did not pick all fail."""
+    problems = []
+    if credential.get("kind") != "stage6-screen" or not credential.get("pick"):
+        return ["筛选凭据不是 el stage6 screen 挑中臂时写的"]
+    if credential.get("rows") != hashes:
+        old, new = set(credential.get("rows") or {}), set(hashes)
+        changed = sorted(n for n in old & new if credential["rows"][n] != hashes[n])
+        problems.append("现在的 calib_ood 评测和筛选时不一样"
+                        + (f"（多了 {', '.join(sorted(new - old))}）" if new - old else "")
+                        + (f"（少了 {', '.join(sorted(old - new))}）" if old - new else "")
+                        + (f"（内容变了 {', '.join(changed)}）" if changed else ""))
+    try:
+        again = screen(rows, credential.get("baseline", "C"), credential.get("control", CONTROL))
+    except ValueError as err:
+        return problems + [f"按现在的评测筛选不了：{err}"]
+    if again["control_missing"] or again["pick"] != credential["pick"]:
+        problems.append(f"按现在的评测重新筛选，挑中的是 {again['pick']}，凭据上是 {credential['pick']}")
+    if arm is not None and arm != credential["pick"]:
+        problems.append(f"要跑的臂 {arm} 不是这一轮筛选挑中的 {credential['pick']}")
+    return problems
+
+
+def evidence_problems(evidence: dict[str, Any] | None, arm: str | None, seeds: tuple[int, ...],
+                      file_hashes: dict[str, str | None]) -> list[str]:
+    """Whether an alignment result (written by `el stage6 align`) lets the three-seed comparison give its main
+    verdict: it is for this fix arm and its control, every seed in `seeds` was checked and matched, and the training
+    logs and seed record it read still hash the same (`file_hashes` maps each path it names to its hash now, None for
+    a missing file)."""
+    if evidence is None or arm is None:
+        return ["没有逐种子对齐的核验结果（el stage6 align 写的 --alignment 和 --arm）：对照没核对，只作描述"]
+    if evidence.get("kind") != "stage6-alignment":
+        return ["--alignment 不是 el stage6 align 写的对齐结果"]
+    problems = []
+    if evidence.get("arm") != arm or evidence.get("control") != control_for(arm):
+        problems.append(f"对齐结果是 {evidence.get('arm')} 和 {evidence.get('control')}，不是 {arm} 和 {control_for(arm)}")
+    checked = evidence.get("seeds") or {}
+    for seed in seeds:
+        entry = checked.get(str(seed))
+        if entry is None:
+            problems.append(f"对齐结果里没有种子 {seed}")
+        elif entry.get("problems"):
+            problems.append(f"种子 {seed} 没有对齐")
+    if not evidence.get("aligned"):
+        problems.append("对齐结果写的是没有对齐")
+    for path, digest in (evidence.get("files") or {}).items():
+        if file_hashes.get(path) != digest:
+            problems.append(f"{path} 和对齐时不一样（或不见了）")
+    if not evidence.get("files"):
+        problems.append("对齐结果没有记下读过的文件")
+    return problems
 
 
 # What the matched control cannot match, said once wherever its results are reported.

@@ -20,7 +20,10 @@
 #             目标增量是 F − S；S 缺一个种子、对不齐或题 ID 不一致，报告只作描述、不给主结论。
 # STAGE6_ARMS：这次训练哪些臂，默认全部 "lr1e6 lr5e6 sftc nll dpop"。可以分两次跑（两个会话可以同时开），每次的筛选都
 #   用已经有的全部评测（Input 里恢复的也算），所以最后跑的那一次出完整的筛选表。提前停止臂在 diagnose 里考过，自动加进来。
-# STAGE6_ARM：confirm 用哪个臂（不能是 sftc）；不给就用 screen 的结果（reports/stage6_screen.md 里"挑中"的那一行）。
+# STAGE6_ARM：confirm 用哪个臂（不能是 sftc）；不给就用 screen 挑中的臂。不论给不给，confirm 都先用 el stage6 check-screen
+#   核对筛选凭据 runs/stage6_screen.json：它只在筛选挑中了臂、对照 sftc 也在时才写；评测文件要和筛选时一样（哈希），按现在
+#   的全部评测重新筛选要挑中同一个臂，STAGE6_ARM 要等于它。凭据不在或对不上就停下，旧报告和手写的臂都绕不过去。
+#   分两个会话筛选时，最后一次 screen 用全部评测重新写凭据；confirm 用的就是它。
 # STAGE6_STOP_AFTER_MIN：用了这么多分钟（默认 240，同 D18）以后不再开始新的训练或评测，先打包；把输出加为 Input 再跑接着来。
 # STAGE6_DRY_RUN=1：没有 GPU 的预演。不装环境、不合并、不训练（只打印命令），用脚本化参考策略代替模型跑评测和报告，
 #   报告写进 reports_dryrun/。参考策略每道题都做对，所以预演里的筛选结果没有意义，只检查脚本本身。
@@ -49,6 +52,7 @@ CALIB="$TASKS/calib_ood.public.jsonl"
 START=$(date +%s)
 FAILED=()
 if [ "$DRY_RUN" = 1 ]; then BACKEND=scripted; REPORTS=reports_dryrun; else BACKEND=vllm; REPORTS=reports; fi
+CREDENTIAL=runs/stage6_screen.json  # 筛选凭据：el stage6 screen 只在挑中臂且有对照时写，confirm 先核对它
 cd "$REPO" || exit 1
 for phase in "${PHASES[@]}"; do
   case "$phase" in diagnose|screen|confirm) ;; *) echo "STAGE6_PHASE 只能是 diagnose、screen、confirm" >&2; exit 1 ;; esac
@@ -64,7 +68,7 @@ package() {
   cd "$REPO" || return
   rm -rf runs/*/merged
   local files=("$REPORTS") f
-  for f in runs/*/train_log.json runs/*/traces.jsonl runs/*/evals*.jsonl runs/*/adapter runs/*/adapter_step* \
+  for f in "$CREDENTIAL" runs/*/train_log.json runs/*/traces.jsonl runs/*/evals*.jsonl runs/*/adapter runs/*/adapter_step* \
            runs/*/fingerprint.txt; do
     [ -e "$f" ] && files+=("$f")
   done
@@ -221,6 +225,13 @@ eval_row() {  # $1 行名 $2 题目文件 $3 模型 $4 adapter（空 = 不用）
   done
 }
 
+screen_rows() {  # 筛选用的 calib_ood 评测：现在有的全部（Input 里恢复的也算），写进 ROWS
+  local k a
+  ROWS=(--row "C=runs/C1cal_stage6/evals_calib_ood.jsonl")
+  for k in "${STOP_STEPS[@]}"; do [ -f "runs/stop${k}_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "stop$k=runs/stop${k}_stage6/evals_calib_ood.jsonl"); done
+  for a in "${ALL_ARMS[@]}"; do [ -f "runs/${a}1cal_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "$a=runs/${a}1cal_stage6/evals_calib_ood.jsonl"); done
+}
+
 # D19：回放要和阶段五的那次训练逐步一样（同一台 T4、同一套版本下，同一条命令重训，loss 和 adapter 指纹完全一样，D12）
 replay_matches() {  # $1 回放目录 $2 阶段五的训练目录
   python - "$1" "$2" <<'PY'
@@ -329,21 +340,22 @@ for phase in "${PHASES[@]}"; do
       ensure_wc 1 && eval_row "${a}1cal" "$CALIB" runs/WC1/merged "runs/${a}1/adapter" calib_ood
     done
     drop_wc 1
-    ROWS=(--row "C=runs/C1cal_stage6/evals_calib_ood.jsonl")
-    for k in "${STOP_STEPS[@]}"; do [ -f "runs/stop${k}_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "stop$k=runs/stop${k}_stage6/evals_calib_ood.jsonl"); done
-    for a in "${ALL_ARMS[@]}"; do [ -f "runs/${a}1cal_stage6/evals_calib_ood.jsonl" ] && ROWS+=(--row "$a=runs/${a}1cal_stage6/evals_calib_ood.jsonl"); done
-    el stage6 screen "${ROWS[@]}" --out "$REPORTS/stage6_screen.md" 2>&1 | tail -n 2 | tee -a "$STATUS"
+    screen_rows
+    el stage6 screen "${ROWS[@]}" --out "$REPORTS/stage6_screen.md" --credential "$CREDENTIAL" 2>&1 | tail -n 3 | tee -a "$STATUS"
     case "${PIPESTATUS[0]}" in
-      0) ;;
-      3) note "筛选没有挑中任何 DPO 臂：按 D20 不跑三种子" ;;
-      4) note "对照 sftc 没有 calib_ood 的评测：三种子阶段不能开始（先补跑 sftc）" ;;
-      *) note "筛选做不了（见上一行）：不跑三种子" ;;
+      0) note "筛选挑中 $(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["pick"])' "$CREDENTIAL")，凭据写在 $CREDENTIAL" ;;
+      3) stop "筛选没有挑中任何 DPO 臂：按 D20 不跑三种子" ;;
+      4) stop "对照 sftc 没有 calib_ood 的评测：不挑臂，三种子阶段不能开始（先补跑 sftc，再重新筛选）" ;;
+      *) stop "筛选做不了（见上一行）：不跑三种子" ;;
     esac
     ;;
   confirm)
     # ---- D20：挑中的臂跑三个种子，考 test_ood 和 test_id；W25、C 用阶段四的评测，CP1 用阶段五的评测
-    [ -n "$ARM" ] || ARM=$(sed -n 's/^挑中：//p' "$REPORTS/stage6_screen.md" 2>/dev/null)
-    [ -n "$ARM" ] || stop "没有指定 STAGE6_ARM，筛选也没有挑中：按 D20 不跑三种子"
+    # 筛选凭据要还成立：评测文件和筛选时一样，重新筛选挑中同一个臂，STAGE6_ARM（如果给了）就是它
+    screen_rows
+    PICK=$(el stage6 check-screen --credential "$CREDENTIAL" "${ROWS[@]}" ${ARM:+--arm "$ARM"} 2>&1)
+    [ $? = 0 ] || stop "$PICK"
+    ARM="$PICK"
     case "$ARM" in lr1e6|lr5e6|nll|dpop|stop5|stop8|stop12) ;; sftc*) stop "sftc 是对照，不是修复臂" ;; *) stop "$ARM 不是 D20 列出的臂" ;; esac
     CONTROL=$(python -c 'import sys; from evidenceloop.data import stage6; print(stage6.control_for(sys.argv[1]))' "$ARM") \
       || stop "算不出 $ARM 的配对对照"
@@ -373,31 +385,34 @@ PY
     # S 和 F 逐种子对齐：同一批 chosen、同样的顺序、同一个起点、该种子实际的步数、尾批和完整学习率曲线；对不齐就不给主结论
     BLOCKED=()
     LOGS=()
+    EVIDENCE="$REPORTS/stage6_alignment.json"
+    rm -f "$EVIDENCE"  # 只认这一次 align 写的结果
     for s in "${SEEDS[@]}"; do
       if [[ "$ARM" == stop* ]] && [ "$s" = 1 ]; then dlog=runs/CP1_probe/train_log.json; else dlog="runs/$ARM$s/train_log.json"; fi
       LOGS+=(--logs "$s=$dlog,runs/$CONTROL$s/train_log.json")
     done
     if [ "$DRY_RUN" = 1 ]; then
-      note "[预演] el stage6 align --arm $ARM ${LOGS[*]} --out $REPORTS/stage6_alignment.md"
+      note "[预演] el stage6 align --arm $ARM ${LOGS[*]} --out $REPORTS/stage6_alignment.md --evidence $EVIDENCE"
       BLOCKED=(--blocked "预演：没有训练日志，对照的对齐没有核对")
     else
-      el stage6 align --arm "$ARM" "${LOGS[@]}" --out "$REPORTS/stage6_alignment.md" 2>&1 | grep -E '^\| [0-9]|^- 种子' | tee -a "$STATUS"
+      el stage6 align --arm "$ARM" "${LOGS[@]}" --out "$REPORTS/stage6_alignment.md" --evidence "$EVIDENCE" 2>&1 | grep -E '^\| [0-9]|^- 种子' | tee -a "$STATUS"
       [ "${PIPESTATUS[0]}" = 0 ] || BLOCKED=(--blocked "对照 $CONTROL 和 $ARM 没有逐种子对齐（见 stage6_alignment.md）")
     fi
+    # F、S 的评测目录带臂名：换一个臂重跑时，不会拿上一个臂的评测来用
     for s in "${SEEDS[@]}"; do
       ensure_wc "$s" && {
-        eval_row "F$s" "$EVAL_TASKS" "runs/WC$s/merged" "$(adapter_of "$s")" test_ood test_id
-        eval_row "S$s" "$EVAL_TASKS" "runs/WC$s/merged" "runs/$CONTROL$s/adapter" test_ood test_id
+        eval_row "F_${ARM}_$s" "$EVAL_TASKS" "runs/WC$s/merged" "$(adapter_of "$s")" test_ood test_id
+        eval_row "S_${CONTROL}_$s" "$EVAL_TASKS" "runs/WC$s/merged" "runs/$CONTROL$s/adapter" test_ood test_id
       }
       drop_wc "$s"
     done
     for split in test_ood test_id; do
       ROWS=(--row "W=runs/W25_stage4/evals_$split.jsonl" --row "CP:1=runs/stage5/runs/CP1_stage5/evals_$split.jsonl")
       for s in "${SEEDS[@]}"; do
-        ROWS+=(--row "C:$s=runs/C${s}_stage4/evals_$split.jsonl" --row "S:$s=runs/S${s}_stage6/evals_$split.jsonl"
-               --row "F:$s=runs/F${s}_stage6/evals_$split.jsonl")
+        ROWS+=(--row "C:$s=runs/C${s}_stage4/evals_$split.jsonl" --row "S:$s=runs/S_${CONTROL}_${s}_stage6/evals_$split.jsonl"
+               --row "F:$s=runs/F_${ARM}_${s}_stage6/evals_$split.jsonl")
       done
-      el stage6 compare --split "$split" "${ROWS[@]}" "${BLOCKED[@]}" --title "阶段六：$split 上的对比（修复臂 $ARM，对照 $CONTROL）" \
+      el stage6 compare --split "$split" "${ROWS[@]}" "${BLOCKED[@]}" --arm "$ARM" --alignment "$EVIDENCE" --title "阶段六：$split 上的对比（修复臂 $ARM，对照 $CONTROL）" \
         --out "$REPORTS/stage6_compare_$split.md" >/dev/null || note "对比报告没写成：$split"
     done
     ;;

@@ -689,16 +689,28 @@ def cmd_stage6_build(args: argparse.Namespace) -> None:
     _check_or_write_record(args.record, record)
 
 
-def cmd_stage6_screen(args: argparse.Namespace) -> None:
-    """D20 draft: the screening rule on calib_ood. Exit 0 with a pick, 3 without one, 4 when the pick has no control
-    (sftc) row to be measured against: the three-seed run must not start in either case."""
-    from evidenceloop.data import stage6
-
-    rows = {}
-    for spec in args.row:
+def _screen_rows(specs: list[str]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
+    rows, hashes = {}, {}
+    for spec in specs:
         name, _, path = spec.partition("=")
         _require(path)
-        rows[name] = _read_jsonl(path)
+        if name in rows:
+            sys.exit(f"--row 里 {name} 出现了两次")
+        rows[name], hashes[name] = _read_jsonl(path), _sha256_file(path)
+    return rows, hashes
+
+
+def cmd_stage6_screen(args: argparse.Namespace) -> None:
+    """D20 draft: the screening rule on calib_ood. Exit 0 with a pick, 4 when the control (sftc) has no row (then
+    there is no pick at all), 3 when no DPO arm qualifies: the three-seed run must not start unless it is 0.
+
+    --credential: removed first, written again only on exit 0, with the pick and the hash of every row file. The
+    three-seed run starts only from a credential that `el stage6 check-screen` finds still true."""
+    from evidenceloop.data import stage6
+
+    if args.credential and os.path.exists(args.credential):
+        os.remove(args.credential)
+    rows, hashes = _screen_rows(args.row)
     try:
         result = stage6.screen(rows, args.baseline)
     except ValueError as err:
@@ -707,10 +719,31 @@ def cmd_stage6_screen(args: argparse.Namespace) -> None:
     print(text)
     if args.out:
         _write_text(args.out, text)
-    if not result["pick"]:
-        sys.exit(3)
     if result["control_missing"]:
         sys.exit(4)
+    if not result["pick"]:
+        sys.exit(3)
+    if args.credential:
+        _write_text(args.credential, json.dumps(
+            {"kind": "stage6-screen", "pick": result["pick"], "baseline": args.baseline, "control": result["control"],
+             "rows": hashes, "table": result["table"]}, ensure_ascii=False, indent=2) + "\n")
+
+
+def cmd_stage6_check_screen(args: argparse.Namespace) -> None:
+    """D20 draft: before the three-seed run, check the screening credential against the calib_ood evaluations as
+    they are now (the same --row list the screen was given). Prints the pick and exits 0 only when the credential
+    still stands and --arm, if given, is its pick."""
+    from evidenceloop.data import stage6
+
+    if not os.path.exists(args.credential):
+        sys.exit(f"没有筛选凭据 {args.credential}：这一轮的筛选没有挑中臂（或没有跑），不能跑三种子")
+    with open(args.credential, encoding="utf-8") as fh:
+        credential = json.load(fh)
+    rows, hashes = _screen_rows(args.row)
+    problems = stage6.credential_problems(credential, rows, hashes, args.arm or None)
+    if problems:
+        sys.exit("筛选凭据不能用：" + "；".join(problems))
+    print(credential["pick"])
 
 
 def cmd_stage6_align(args: argparse.Namespace) -> None:
@@ -719,10 +752,12 @@ def cmd_stage6_align(args: argparse.Namespace) -> None:
     --seeds has no logs or is not matched: then the comparison gives no main verdict."""
     from evidenceloop.data import stage6
 
-    record = {}
-    if args.record and os.path.exists(args.record):
+    record, record_problem = {}, None
+    if not args.record or not os.path.exists(args.record):
+        record_problem = f"找不到种子记录 {args.record or '（没给 --record）'}：训练数据的哈希没有核对"
+    else:
         with open(args.record, encoding="utf-8") as fh:
-            record = json.load(fh).get("per_seed", {})
+            record = json.load(fh).get("per_seed") or {}
     control = stage6.control_for(args.arm)
     given = {}
     for item in args.logs:
@@ -745,10 +780,20 @@ def cmd_stage6_align(args: argparse.Namespace) -> None:
             with open(path, encoding="utf-8") as fh:
                 logs.append(json.load(fh))
         results[seed] = stage6.alignment(args.arm, seed, logs[0], logs[1], record.get(str(seed)))
+        if record_problem:  # said once, with the path, in place of the generic "no record for this seed"
+            results[seed]["problems"] = [record_problem] + [
+                p for p in results[seed]["problems"] if not p.startswith("没有这个种子的数据记录")]
     text = stage6.render_alignment(results, args.arm, control)
     _write_text(args.out, text)
     print(text)
-    if any(r["problems"] for r in results.values()):
+    aligned = not any(r["problems"] for r in results.values())
+    if args.evidence:
+        files = [p for seed in args.seeds if seed in given for p in given[seed]] + ([args.record] if args.record else [])
+        evidence = {"kind": "stage6-alignment", "arm": args.arm, "control": control, "aligned": aligned,
+                    "seeds": {str(seed): {"problems": r["problems"]} for seed, r in results.items()},
+                    "files": {p: _sha256_file(p) for p in files if os.path.exists(p)}}
+        _write_text(args.evidence, json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
+    if not aligned:
         sys.exit(1)
 
 
@@ -770,11 +815,26 @@ def cmd_stage6_probe_report(args: argparse.Namespace) -> None:
 
 
 def cmd_stage6_compare(args: argparse.Namespace) -> None:
+    from evidenceloop.data import stage6
     from evidenceloop.report.compare import STAGE6, render
 
     expected = args.expected_n or FREEZE_SIZES[args.split]
+    evidence = None
+    blocked = list(args.blocked)
+    if args.alignment:
+        if os.path.exists(args.alignment):
+            with open(args.alignment, encoding="utf-8") as fh:
+                evidence = json.load(fh)
+        else:
+            blocked.append(f"找不到对齐结果 {args.alignment}")
+    if evidence is not None or not args.alignment:
+        hashes = {p: _sha256_file(p) if os.path.exists(p) else None for p in ((evidence or {}).get("files") or {})}
+        try:
+            blocked += stage6.evidence_problems(evidence, args.arm, STAGE6.main_seeds, hashes)
+        except ValueError as err:  # --arm is not a fix arm
+            blocked.append(str(err))
     text = render(args.split, _rows(args.row), expected, args.title, args.resamples, design=STAGE6,
-                  blocked=tuple(args.blocked))
+                  blocked=tuple(blocked))
     _write_text(args.out, text)
     print(text)
 
@@ -1037,13 +1097,20 @@ def main(argv: list[str] | None = None) -> None:
     s6screen.add_argument("--row", action="append", required=True, help="NAME=evals.jsonl, one seed each; C is the baseline")
     s6screen.add_argument("--baseline", default="C")
     s6screen.add_argument("--out")
+    s6screen.add_argument("--credential", help="written only when an arm is picked with its control present")
     s6screen.set_defaults(func=cmd_stage6_screen)
+    s6check = stage6_cmd.add_parser("check-screen", help="D20 draft: does the screening credential still stand")
+    s6check.add_argument("--credential", required=True)
+    s6check.add_argument("--row", action="append", required=True, help="the same NAME=evals.jsonl list as the screen")
+    s6check.add_argument("--arm", help="the arm about to run: must be the credential's pick")
+    s6check.set_defaults(func=cmd_stage6_check_screen)
     s6align = stage6_cmd.add_parser("align", help="D20 draft: is the SFT control matched to the fix arm, seed by seed")
     s6align.add_argument("--arm", required=True, help="the fix arm F, e.g. nll or stop8")
     s6align.add_argument("--logs", action="append", default=[], help="SEED=F's train_log.json,the control's train_log.json")
     s6align.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
     s6align.add_argument("--record", default="configs/stage6.json", help="per-seed data hashes from el stage6 build")
     s6align.add_argument("--out", required=True)
+    s6align.add_argument("--evidence", help="also write the result as JSON for el stage6 compare --alignment")
     s6align.set_defaults(func=cmd_stage6_align)
     s6probe = stage6_cmd.add_parser("probe-report", help="D19 draft: probe readings of the replays and their verdicts")
     s6probe.add_argument("--log", action="append", required=True, help="NAME=train_log.json of a replay with probes")
@@ -1055,6 +1122,8 @@ def main(argv: list[str] | None = None) -> None:
     s6cmp.add_argument("--expected-n", type=int, default=0)
     s6cmp.add_argument("--resamples", type=int, default=10_000)
     s6cmp.add_argument("--title")
+    s6cmp.add_argument("--arm", help="the fix arm F; with --alignment, needed for a main verdict")
+    s6cmp.add_argument("--alignment", help="the JSON el stage6 align --evidence wrote; without it: description only")
     s6cmp.add_argument("--blocked", action="append", default=[],
                        help="a reason, found outside the evaluations, that withholds the main verdict (e.g. unmatched control)")
     s6cmp.add_argument("--out", required=True)
