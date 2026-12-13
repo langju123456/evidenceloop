@@ -385,7 +385,7 @@ def run(a: argparse.Namespace, backend: Any = None) -> dict[str, Any]:
     greedy_traces = run_episodes(tasks, backend, max_turns=a.max_turns, attempt_seed=0)
     greedy = grade(greedy_traces, privates)
     t_greedy = time.time() - t0
-    n_samples = GROUP if a.samples is None else a.samples
+    n_samples = GROUP if getattr(a, "samples", None) is None else a.samples
     print(f"[probe] greedy: {len(tasks)} episodes in {t_greedy:.0f} s ({t_greedy / max(len(tasks), 1):.1f} s each); "
           f"{n_samples} sampled rounds left, about {t_greedy * n_samples / 60:.0f} min", flush=True)
     groups: dict[str, list[dict[str, Any]]] = {t["task_id"]: [] for t in tasks} if n_samples else {}
