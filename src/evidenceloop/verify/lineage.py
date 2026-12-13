@@ -64,6 +64,15 @@ def replay(trace: dict[str, Any], task_private: dict[str, Any]) -> list[dict[str
 
     Each item: {"turn", "column", "results", "source": (dataset_id, version) or None, "rows": list or None,
     "reason": why rows is None}."""
+    return _replay(trace, task_private)[1]
+
+
+def tables(trace: dict[str, Any], task_private: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every table handle the episode created, rebuilt the same way: {"source", "rows", "reason"}."""
+    return list(_replay(trace, task_private)[0].values())
+
+
+def _replay(trace: dict[str, Any], task_private: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     req = task_private["required"]
     known_rows = task_private["dataset_rows"]
     tables: dict[str, dict[str, Any]] = {}
@@ -123,7 +132,7 @@ def replay(trace: dict[str, Any], task_private: dict[str, Any]) -> list[dict[str
             except (_Unverifiable, KeyError, ValueError, json.JSONDecodeError) as err:
                 child["reason"] = f"{tool} could not be replayed: {err}"
         tables[obs["table_ref"]] = child
-    return computes
+    return tables, computes
 
 
 def reference_rows(task_private: dict[str, Any]) -> set[str]:

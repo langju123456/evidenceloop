@@ -1,0 +1,31 @@
+{
+ "tokenizer": "standin: trl qwen3.jinja + byte-level BPE trained here",
+ "training_template_swapped": true,
+ "episodes": 400,
+ "trl": "1.20.0",
+ "transformers": "5.27.1",
+ "grpo_eq_sft_original": 0,
+ "grpo_eq_sft_training": 400,
+ "assistant_spans_equal": 400,
+ "parse_ok": 2737,
+ "parse_ok_after_schema_types": 3134,
+ "parse_total": 3134,
+ "first_diff": {
+  "original": {
+   "task": "t_ad1cc49d4719",
+   "corruption": null,
+   "equal": false,
+   "grpo_len": 2184,
+   "sft_len": 2136,
+   "same_prefix": 1122,
+   "grpo_at_diff": "<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"",
+   "sft_at_diff": "<tool_call>\n{\"name\": \"list_versions\", \"arguments"
+  }
+ },
+ "episode_tokens": {
+  "min": 1160,
+  "max": 2888,
+  "mean": 2271.5
+ },
+ "prompt_tokens": 1128
+}
