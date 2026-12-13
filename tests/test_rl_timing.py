@@ -175,3 +175,91 @@ def test_grpo_entry_point_refuses_strict_timed():
     with pytest.raises(SystemExit) as err:
         grpo.main(["--preset", "cpu-dry-run", "--reward", "strict_timed", "--out", "/nonexistent/never-written"])
     assert "strict_timed" in str(err.value)
+
+
+# ---- tampered harness traces (independent review of the first version): a trace whose raw messages do not support
+# its events must never pass the timed check or earn the strict reward. Each case was a full pass before the fix.
+def _strict_never_full(trace, private):
+    timed = evaluate_timed(trace, private)
+    assert timed["timed_success"] is not True and not timed["demonstration"]["ok"]
+    try:
+        strict = rewards.score(trace, private)["strict_timed"]
+    except ValueError:
+        return timed
+    assert strict is None or strict <= 0.5
+    if strict is None:
+        with pytest.raises(rewards.TimingUnknown):
+            rewards.reward(trace, private, "strict_timed")
+    return timed
+
+
+def _calls(trace, tool):
+    return [e for e in trace["events"] if e.get("kind") == "tool_call" and e.get("tool") == tool]
+
+
+def test_swapped_event_turns_are_caught(runs, tasks):
+    for t0 in runs["save_then_compute"][:5]:
+        t = copy.deepcopy(t0)
+        save, compute = _calls(t, "save_draft")[0], next(e for e in _calls(t, "compute_statistics") if e["status"] == "ok")
+        save["turn"], compute["turn"] = compute["turn"], save["turn"]
+        timed = _strict_never_full(t, tasks[1][t["task_id"]])
+        assert timed["timing"]["grouping"].startswith("unknown")
+
+
+def test_deleted_tool_reply_is_caught(runs, tasks):
+    for t0 in runs["normal"][:5]:
+        t = copy.deepcopy(t0)
+        i = next(i for i, m in enumerate(t["messages"]) if m["role"] == "tool" and m.get("name") == "compute_statistics")
+        del t["messages"][i]
+        timed = _strict_never_full(t, tasks[1][t["task_id"]])
+        assert timed["timing"]["grouping"].startswith("unknown")
+
+
+def test_explicit_generations_on_a_harness_trace_must_match_its_messages(runs, tasks):
+    for t0 in runs["sameturn_compute_save"][:5]:
+        t = copy.deepcopy(t0)
+        for g, e in enumerate(e for e in t["events"] if e.get("kind") == "tool_call"):
+            e["generation"] = g + 1  # every call its own generation, though compute and save share one reply
+        timed = _strict_never_full(t, tasks[1][t["task_id"]])
+        assert timed["timing"]["grouping"].startswith("unknown")
+    t = copy.deepcopy(runs["normal"][0])  # generations that agree with the messages are accepted
+    for e in t["events"]:
+        if e.get("kind") == "tool_call":
+            e["generation"] = e["turn"]
+    assert evaluate_timed(t, tasks[1][t["task_id"]])["timed_success"] is True
+
+
+def test_deleted_first_write_is_caught(runs, tasks):
+    for t0 in runs["resave_after_compute"][:5]:
+        t = copy.deepcopy(t0)
+        t["events"].remove(_calls(t, "save_draft")[0])
+        timed = _strict_never_full(t, tasks[1][t["task_id"]])
+        assert timed["timing"]["grouping"].startswith("unknown")
+
+
+def test_first_write_deleted_from_events_and_messages_alike_is_caught(runs, tasks):
+    # the later save still reports that it overwrote a draft no visible write created
+    for t0 in runs["resave_after_compute"][:5]:
+        t = copy.deepcopy(t0)
+        first = _calls(t, "save_draft")[0]
+        k = first["turn"]
+        a = [i for i, m in enumerate(t["messages"]) if m["role"] == "assistant"][k - 1]
+        assert [c["function"]["name"] for c in t["messages"][a]["tool_calls"]] == ["save_draft"]
+        del t["messages"][a:a + 2]
+        del t["raw_outputs"][k - 1]
+        t["events"].remove(first)
+        for e in t["events"]:
+            if e.get("turn", 0) > k:
+                e["turn"] -= 1
+        t["turns"] -= 1
+        timed = _strict_never_full(t, tasks[1][t["task_id"]])
+        assert timed["timing"]["final_write"] != PASS or timed["timing"]["every_write"] != PASS
+
+
+def test_trace_without_messages_is_refused_not_a_crash(runs, tasks):
+    t = copy.deepcopy(runs["normal"][0])
+    del t["messages"]
+    timed = _strict_never_full(t, tasks[1][t["task_id"]])
+    assert timed["timing"]["grouping"].startswith("unknown") and timed["timed_success"] is None
+    with pytest.raises(ValueError):
+        rewards.score(t, tasks[1][t["task_id"]])

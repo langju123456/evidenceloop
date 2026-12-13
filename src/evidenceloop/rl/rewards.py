@@ -20,7 +20,7 @@ from typing import Any
 
 from evidenceloop.common import VERIFIER_VERSION, VERIFIER_VERSION_NEXT
 from evidenceloop.rl.shaping import LAMBDA, MILESTONES, episode_return
-from evidenceloop.verify.timing import PASS, timing_check
+from evidenceloop.verify.timing import PASS, timing_check, trace_problems
 from evidenceloop.verify.verifier import evaluate
 
 MODES = ("terminal", "process", "strict_timed")
@@ -39,7 +39,11 @@ def canonical(mode: str) -> str:
 
 
 def score(trace: dict[str, Any], task_private: dict[str, Any], verifier: str = VERIFIER_VERSION_NEXT) -> dict[str, Any]:
-    """All three rewards and the verdicts behind them. strict_timed is None when the grouping is unknown."""
+    """All three rewards and the verdicts behind them. strict_timed is None when the grouping is unknown. A trace
+    missing events, messages or snapshots is refused (ValueError): no mode scores it."""
+    missing = trace_problems(trace)
+    if missing:
+        raise ValueError(f"cannot score a trace with {', '.join(missing)}")
     verdict = evaluate(trace, task_private, verifier)
     v016 = verdict if verifier == VERIFIER_VERSION else evaluate(trace, task_private, VERIFIER_VERSION)
     v017 = verdict if verifier == VERIFIER_VERSION_NEXT else evaluate(trace, task_private, VERIFIER_VERSION_NEXT)

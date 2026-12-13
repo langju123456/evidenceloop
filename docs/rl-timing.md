@@ -1,6 +1,6 @@
 # 写入之前要有证据：时点检查与严格时点奖励
 
-代码：`src/evidenceloop/verify/timing.py`（时点检查，版本 `timed-0.1`）、`src/evidenceloop/rl/rewards.py`（三种奖励）、
+代码：`src/evidenceloop/verify/timing.py`（时点检查，版本 `timed-0.2`）、`src/evidenceloop/rl/rewards.py`（三种奖励）、
 `scripts/rl/timing_replay.py`（CPU 重放和对已有轨迹打分）。测试：`tests/test_rl_timing.py`、`tests/test_rl_ood_seeds.py`。
 重放报告：`reports/rl/timing_replay.md`（逐条结果在 `.rows.jsonl`）。
 
@@ -27,8 +27,14 @@ ver-0.1.7 问的是“报告里的每个数，整局里有没有在规则要求�
 看到的合格计算支持（用 `verify/lineage.py` 的同一套核对，只给它这次写入之前可见的事件）。同一生成里的计算一律不算，
 不管两个调用谁先执行。
 
-- **生成怎么分组**：评测循环（`harness/loop.py`）一轮就是一次生成，同一条回复的所有调用共享 turn；代码还核对 turn
-  和回复消息一一对应，对不上就判未知。TRL 训练环境（`rl/trl_env.py`）把每次调用各记一个 turn，看不出哪几次调用来自
+- **生成怎么分组**：评测循环（`harness/loop.py`）一轮就是一次生成，同一条回复的所有调用共享 turn。事件不当真：
+  代码从原始消息（和 raw_outputs）重放评测循环的消息布局，要求得到的正好是轨迹里的事件——第 k 条 assistant 消息是第 k
+  轮；它的每个工具调用后面紧跟同名的工具回包；事件的 turn、工具名、参数和回包内容（作为 observation）都对得上；状态和
+  observation 一致；raw_output 解析出同样的调用；最终答复结束消息和这一局。缺一条、多一条或互相矛盾都判未知。这类轨迹
+  上若带显式 `generation`，必须等于消息给出的轮次，否则也判未知。写入声称覆盖了一个此前没有任何写入创建的草稿，这次
+  写入判未知。缺 events、messages 或快照的轨迹：时点检查判未知、`evaluate_timed` 的 v016/v017 也不给，
+  `rewards.score` 直接报错拒绝打分。（`timed-0.2`，12-13 独立复审后加；`timed-0.1` 只核对了 turn 和消息一一对应，
+  交换两个事件的 turn、删掉一条工具回包、给同一回复的调用各编一个 generation、删掉第一次写入事件都能骗过它。）TRL 训练环境（`rl/trl_env.py`）把每次调用各记一个 turn，看不出哪几次调用来自
   同一次生成，所以没有显式 `generation` 标记的这类轨迹一律判未知，不猜轮次。驱动方确实知道边界时（例如
   `expert_episode`）用私有方法 `_begin_generation()` 标出，标记不连续或只标了一部分也判未知。
 - **结果**：每次写入 pass / fail / unknown；最终草稿（持有最终草稿内容的那次写入）的判定；所有写入合起来的判定；
@@ -56,7 +62,7 @@ PYTHONPATH=src python scripts/rl/timing_replay.py grade --traces runs/<run>/trac
 ```
 
 test_id、test_ood 各 150 题（冻结、按哈希核对），七种轨迹各跑一次，在参考策略第一次要调用 compute 且还没存过草稿时
-注入。两组合计 300 条的结果：
+注入。（`timed-0.2` 重跑后，七组 2100 条逐条结果和 `timed-0.1` 完全相同：重放出的轨迹都是完整一致的，原始消息核对不改变它们的判定。）两组合计 300 条的结果：
 
 | 轨迹 | 0.1.6 | 0.1.7 | 事件序 | 时点（最终草稿） | 每次写入 | 可作示范 | 超预算 | 严格均值 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -83,4 +89,7 @@ test_id、test_ood 各 150 题（冻结、按哈希核对），七种轨迹各�
 - 只在 EvidenceLoop 的这一种任务结构上做了，跨任务泛化没有测。
 - 时点检查依赖真实的生成分组。TRL 的 GRPO 环境目前给不出，所以严格模式在训练里只能“保护性拒绝”，没有打通。
   要打通，需要在 TRL 的多轮 rollout 里每次生成开始时调用 `_begin_generation()`（改 TRL 或自写 rollout），这一步没做。
+- 原始消息核对能发现事件和消息、raw_outputs、快照之间的不一致，但同时改写全部记录的伪造轨迹（事件、消息、raw_outputs、
+  快照都一致地改）发现不了；它防的是记录损坏和只改一处的篡改，不是来源认证。TRL 的显式 `generation` 是声明式协议，
+  没有消息布局可对照，只核对单调。
 - “可见证据”只看工具返回，不看模型是否真的读了。同一生成内的计算一律不算：本环境里同一条回复写下时看不到其中计算的结果，所以这不会误伤真正看过证据的写入。
