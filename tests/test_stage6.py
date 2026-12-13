@@ -102,10 +102,12 @@ def test_screen_needs_c_level_success_and_an_unbroken_format():
     rows = {"C": _evals(40, 2), "lr1e6": _evals(45, 3), "nll": _evals(52, 30), "dpop": _evals(39, 0),
             "sftc": _evals(45, 7)}
     result = stage6.screen(rows)
-    assert result["eligible"] == ["lr1e6", "sftc"], "nll broke the format, dpop is below C"
-    assert result["pick"] == "lr1e6", "a tie goes to the arm listed first"
+    assert result["eligible"] == ["lr1e6"], "nll broke the format, dpop is below C, sftc is the control"
+    assert result["pick"] == "lr1e6"
+    tie = stage6.screen({"C": _evals(40, 2), "lr1e6": _evals(45, 3), "lr5e6": _evals(45, 2), "sftc": _evals(40, 2)})
+    assert tie["pick"] == "lr1e6", "a tie goes to the arm listed first"
     assert stage6.screen({"C": _evals(40, 2), "x": _evals(39, 2)})["pick"] is None
-    assert "没有一行符合" in stage6.render_screen(stage6.screen({"C": _evals(40, 2), "x": _evals(39, 2)}))
+    assert "没有一个 DPO 臂符合" in stage6.render_screen(stage6.screen({"C": _evals(40, 2), "x": _evals(39, 2)}))
     with pytest.raises(ValueError):
         stage6.screen({"C": _evals(40, 2), "x": _evals(40, 2, n=100)})
 

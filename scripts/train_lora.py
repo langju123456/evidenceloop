@@ -35,12 +35,15 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-gradient-checkpointing", action="store_true")
     ap.add_argument("--fp32", action="store_true", help="train in fp32 even on a GPU")
+    ap.add_argument("--stop-after", type=int, default=0,
+                    help="stop after this step (the schedule still assumes the full run): D20's matched SFT control")
     args = ap.parse_args()
     cfg = TrainConfig(
         base=args.base, data=args.data, out=args.out, merge_out=args.merge_out, lr=args.lr, epochs=args.epochs,
         rank=args.rank, alpha=args.alpha, dropout=args.dropout, target_modules=args.target_modules.split(","),
         grad_accum=args.grad_accum, warmup_steps=args.warmup_steps, max_len=args.max_len, max_steps=args.max_steps,
         seed=args.seed, gradient_checkpointing=not args.no_gradient_checkpointing, fp32=args.fp32,
+        stop_after=args.stop_after,
     )
     log = train(cfg)
     summary = {k: log.get(k) for k in ("examples", "skipped", "optimizer_steps", "skipped_steps",

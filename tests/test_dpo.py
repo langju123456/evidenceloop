@@ -65,7 +65,8 @@ def test_the_settings_are_sfts_except_what_d16_changes():
     off = {"probe": None, "probe_every": 5, "probe_steps": [], "save_steps": [], "sft_weight": 0.0, "dpop_lambda": 0.0,
            "stop_after": 0}
     assert {k: dpo[k] for k in off} == off
-    assert set(dpo) - set(sft) == {"beta"} | set(off) and set(sft) - set(dpo) == {"merge_out"}
+    # stop_after is on both sides: the matched SFT control of an early-stopped arm stops at the same step (D20)
+    assert set(dpo) - set(sft) == {"beta"} | set(off) - {"stop_after"} and set(sft) - set(dpo) == {"merge_out"}
 
 
 def test_d16_step_counts_match_c():
