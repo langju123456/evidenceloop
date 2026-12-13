@@ -37,7 +37,7 @@
 2. **思考关掉**。EvidenceLoop 的 SFT、DPO、评测都关着思考；开了训练时的对话就和评测对不上。
 3. **回答上限 3072 而不是 4096**。干跑测得一条完整轨迹 1215–2876 个 token（替身分词器（stand-in tokenizer），见 reports/rl/selfcheck_standin.json），其中提示 1128；整段回答最长约 1750，3072 有富余。真分词器的数字要在你的 Mac 上补（见第 6 节）。
 4. **工具说明用环境自己的 JSON 结构**（覆盖 TRL 的 `_env_tools`），保证训练时模型看到的工具文字和 `el eval` 一样。TRL 只拿 `_env_tools` 渲染提示和解析，执行仍走环境实例的方法，所以覆盖是安全的。
-5. **任务来自 OOD 训练集**（`scripts/rl/probe.py build`，300 题，种子 70000–70299），和 test_ood 按去重键（dedup key）不重叠。
+5. **任务来自 OOD 训练集**（`scripts/rl/probe.py build`，协议 v1：300 题，种子 80000 起，记录在 `configs/rl_ood_train.json`），和 frozen 六个划分以及 stage6 的 calib_ood 按去重键（dedup key）都不重叠。旧协议（种子 70000 起）的前 150 题就是 calib_ood，见 `tests/test_rl_ood_seeds.py`。
 
 奖励：默认 `shaped`（终局成功 + 基于势函数的过程分（potential-based shaping），见 docs/rl-reward.md），`--reward binary` 只用终局成功。判分版本默认 ver-0.1.7。
 

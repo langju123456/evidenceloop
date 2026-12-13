@@ -5,7 +5,7 @@ already wins part of the time, 16 generations per prompt, 64 episodes per optimi
 12-turn tool budget, vLLM for generation. What differs and why:
 
 - the environment is `evidenceloop.rl.trl_env.EvidenceLoopEnv` (8 tools, reward = ver-0.1.7 verdict, shaped by
-  docs/rl-reward.md unless `--reward binary`);
+  docs/rl-reward.md (`--reward process`, the default) or not (`--reward terminal`); `strict_timed` is refused);
 - prompts are rendered with the environment's own JSON tool schemas (as horizon-bench's HBGRPOTrainer did), not the
   schemas TRL derives from the methods' type hints, so the model sees the same tool text as in `el eval`;
 - thinking is off (`enable_thinking=False`), as in every EvidenceLoop SFT/DPO/eval run;
@@ -89,7 +89,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--tasks", default="data/rl/ood_train.public.jsonl")
     ap.add_argument("--private", default="data/rl/ood_train.private.jsonl")
     ap.add_argument("--verifier", default=VERIFIER_VERSION_NEXT)
-    ap.add_argument("--reward", choices=trl_env.REWARDS, default="shaped")
+    ap.add_argument("--reward", choices=trl_env.REWARDS, default="process",
+                    help="terminal (= binary), process (= shaped) or strict_timed; strict_timed is refused here: TRL "
+                         "does not report which tool calls one generation made (see rl/rewards.py)")
     ap.add_argument("--buckets", default=None, help="comma list, e.g. mixed,ood_uv; default: all")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--vllm-url", default="http://127.0.0.1:8000")
@@ -101,6 +103,11 @@ def main(argv: list[str] | None = None) -> None:
                          "skip_filter for odd ones), so tool execution, rewards and a non-zero loss are exercised")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    if trl_env.rewards.canonical(a.reward) == "strict_timed":
+        # protective refusal: under TRL every tool call is its own event with no generation marker, so the timing of
+        # every write is unknown and every get_reward() would raise TimingUnknown; refuse before loading anything
+        sys.exit("--reward strict_timed is not available for GRPO: TRL does not tell the environment which tool calls "
+                 "one generation made. Train with terminal or process and grade with scripts/rl/timing_replay.py grade.")
     if a.scripted_policy and a.preset != "cpu-dry-run":
         ap.error("--scripted-policy is only for the CPU dry run")
     p = dict(PRESETS[a.preset])

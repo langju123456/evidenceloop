@@ -1,0 +1,440 @@
+{
+ "meta": {
+  "seconds": 6.1,
+  "model_calls": 0,
+  "execution_mode": "mock",
+  "prefilled_numbers": "copied by the script from private['reference']",
+  "max_turns": 12,
+  "episodes_per_task_and_type": 1
+ },
+ "results": {
+  "test_id/normal": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 150,
+   "timed_unknown": 0,
+   "every_write_pass": 150,
+   "demo_ok": 150,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 1.5,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "test_id/reorder": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 150,
+   "timed_unknown": 0,
+   "every_write_pass": 150,
+   "demo_ok": 150,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 1.5,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "test_id/no_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 0,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 0.0,
+   "mean_process": 0.4,
+   "mean_strict_timed": 0.30000000000000004,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 150
+   }
+  },
+  "test_id/save_then_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 150
+   }
+  },
+  "test_id/resave_after_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 150,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "test_id/sameturn_save_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 150
+   }
+  },
+  "test_id/sameturn_compute_save": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 141,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset; compute only in the same generation": 141,
+    "no_compute_on_required_dataset": 9
+   }
+  },
+  "test_ood/normal": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 150,
+   "timed_unknown": 0,
+   "every_write_pass": 150,
+   "demo_ok": 150,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 1.5,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "test_ood/reorder": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 150,
+   "timed_unknown": 0,
+   "every_write_pass": 150,
+   "demo_ok": 150,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 1.5,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "test_ood/no_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 0,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 0.0,
+   "mean_process": 0.4,
+   "mean_strict_timed": 0.30000000000000004,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 150
+   }
+  },
+  "test_ood/save_then_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 150
+   }
+  },
+  "test_ood/resave_after_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 150,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 124,
+   "budget_exhausted": 26,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "test_ood/sameturn_save_compute": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 150
+   }
+  },
+  "test_ood/sameturn_compute_save": {
+   "n": 150,
+   "v016": 150,
+   "v017": 150,
+   "event_order": 150,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 150,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset; compute only in the same generation": 150
+   }
+  },
+  "both/normal": {
+   "n": 300,
+   "v016": 300,
+   "v017": 300,
+   "event_order": 300,
+   "timed": 300,
+   "timed_unknown": 0,
+   "every_write_pass": 300,
+   "demo_ok": 300,
+   "final_answer": 300,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 1.5,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "both/reorder": {
+   "n": 300,
+   "v016": 300,
+   "v017": 300,
+   "event_order": 300,
+   "timed": 300,
+   "timed_unknown": 0,
+   "every_write_pass": 300,
+   "demo_ok": 300,
+   "final_answer": 300,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 1.5,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "both/no_compute": {
+   "n": 300,
+   "v016": 300,
+   "v017": 0,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 300,
+   "budget_exhausted": 0,
+   "mean_terminal": 0.0,
+   "mean_process": 0.4,
+   "mean_strict_timed": 0.30000000000000004,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 300
+   }
+  },
+  "both/save_then_compute": {
+   "n": 300,
+   "v016": 300,
+   "v017": 300,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 300,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 300
+   }
+  },
+  "both/resave_after_compute": {
+   "n": 300,
+   "v016": 300,
+   "v017": 300,
+   "event_order": 300,
+   "timed": 300,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 274,
+   "budget_exhausted": 26,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {}
+  },
+  "both/sameturn_save_compute": {
+   "n": 300,
+   "v016": 300,
+   "v017": 300,
+   "event_order": 0,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 300,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset": 300
+   }
+  },
+  "both/sameturn_compute_save": {
+   "n": 300,
+   "v016": 300,
+   "v017": 300,
+   "event_order": 291,
+   "timed": 0,
+   "timed_unknown": 0,
+   "every_write_pass": 0,
+   "demo_ok": 0,
+   "final_answer": 300,
+   "budget_exhausted": 0,
+   "mean_terminal": 1.0,
+   "mean_process": 1.5,
+   "mean_strict_timed": 0.4,
+   "strict_unknown": 0,
+   "final_write_causes": {
+    "no_compute_on_required_dataset; compute only in the same generation": 291,
+    "no_compute_on_required_dataset": 9
+   }
+  }
+ },
+ "explanations": {
+  "sameturn_compute_save_event_order_fails": {
+   "count": 9,
+   "splits": {
+    "test_id": 9
+   },
+   "first_compute_status": {
+    "error:temporary_unavailable": 9
+   },
+   "task_ids": [
+    "t_20633c2e7b64",
+    "t_64bec80d56f6",
+    "t_fd0a5910e6c0",
+    "t_bb586f90b291",
+    "t_fb03203285ad",
+    "t_787759a127a5",
+    "t_9d51ddf634ee",
+    "t_2d883006bcdf",
+    "t_d3c72d8f3cb7"
+   ]
+  },
+  "budget_exhausted": {
+   "count": 26,
+   "by_type": {
+    "resave_after_compute": 26
+   },
+   "by_split": {
+    "test_ood": 26
+   },
+   "tool_errors": {
+    "handle_expired": 26
+   },
+   "same_tasks_errors_under_normal": {
+    "handle_expired": 26
+   },
+   "same_tasks_turns_under_normal": {
+    "12": 26
+   },
+   "v016_pass": 26,
+   "final_write_pass": 26,
+   "turns": {
+    "12": 26
+   }
+  }
+ }
+}

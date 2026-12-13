@@ -16,6 +16,11 @@ Contract details (https://huggingface.co/docs/trl/main/en/openenv, "Environment 
     observation (a JSON string), as in evaluation. An argument the method does not know is refused by Python before
     the environment sees it; TRL catches that and sends the error text back to the model (TRL's behaviour).
   - the reward comes only from the verifier and the environment's records (rl/shaping.py), never from model text.
+  - reward modes (rl/rewards.py): terminal (alias binary), process (alias shaped), strict_timed. TRL calls one
+    method per tool call and does not say which calls one generation made, and `_call` numbers every call as its
+    own turn. So strict_timed works only when the driver marks generations with `_begin_generation()` (as
+    `expert_episode` does, one call per generation); otherwise `get_reward` raises rewards.TimingUnknown instead of
+    scoring a same-generation save-and-compute as if the save had seen the result.
 
 TRL renders the tool list from the methods' signatures by default. To keep the tool text token-identical to the
 evaluation and SFT prompts, render `TOOL_SCHEMAS` instead (the environment's own schemas; scripts/rl/el_grpo.py does
@@ -34,13 +39,12 @@ from evidenceloop.common import ENV_VERSION, VERIFIER_VERSION_NEXT
 from evidenceloop.env.tools import TOOL_SPECS, Environment, observation_text, tool_schemas
 from evidenceloop.harness.parser import parse_assistant_output
 from evidenceloop.harness.scripted import next_action
-from evidenceloop.rl.shaping import episode_return
-from evidenceloop.verify.verifier import evaluate
+from evidenceloop.rl import rewards
 
 _TASKS: dict[str, dict[str, Any]] = {}
 _PRIVATE: dict[str, dict[str, Any]] = {}
-_SETTINGS: dict[str, Any] = {"verifier": VERIFIER_VERSION_NEXT, "reward": "shaped", "attempt_seed": 0}
-REWARDS = ("shaped", "binary")
+_SETTINGS: dict[str, Any] = {"verifier": VERIFIER_VERSION_NEXT, "reward": "process", "attempt_seed": 0}
+REWARDS = ("shaped", "binary") + rewards.MODES  # the two old names stay accepted (aliases of process and terminal)
 
 
 def _read_jsonl(path: str) -> list[dict[str, Any]]:
@@ -49,10 +53,11 @@ def _read_jsonl(path: str) -> list[dict[str, Any]]:
 
 
 def configure(public: str | list[str], private: str | list[str], verifier: str = VERIFIER_VERSION_NEXT,
-              reward: str = "shaped") -> None:
+              reward: str = "process") -> None:
     """Load the task files every environment instance of this process reads from."""
     if reward not in REWARDS:
         raise ValueError(f"reward must be one of {REWARDS}")
+    reward = rewards.canonical(reward)
     publics = [public] if isinstance(public, str) else public
     privates = [private] if isinstance(private, str) else private
     _TASKS.clear()
@@ -74,7 +79,7 @@ def _ensure_configured() -> None:
     if not public or not private:
         raise RuntimeError("call evidenceloop.rl.trl_env.configure(...) or set EL_RL_TASKS and EL_RL_PRIVATE")
     configure(public.split(","), private.split(","), os.environ.get("EL_RL_VERIFIER", VERIFIER_VERSION_NEXT),
-              os.environ.get("EL_RL_REWARD", "shaped"))
+              os.environ.get("EL_RL_REWARD", "process"))
 
 
 def prompt_messages(task: dict[str, Any]) -> list[dict[str, str]]:
@@ -103,6 +108,7 @@ class EvidenceLoopEnv:
         self.init_snapshot: dict[str, Any] = {}
         self.reward: float | None = None
         self.result: dict[str, Any] | None = None
+        self._generation: int | None = None  # set only by a driver that knows generation boundaries
 
     # ---- TRL's environment contract ----------------------------------------------------------------------------
     def reset(self, task_id: str | None = None, **_: Any) -> str | None:
@@ -113,13 +119,25 @@ class EvidenceLoopEnv:
         self.init_snapshot = self.env.snapshot()
         self.events, self.messages = [], prompt_messages(self.task)
         self.reward, self.result = None, None
+        self._generation = None
         return None  # the opening messages are the dataset's prompt
 
     def get_reward(self) -> float:
         if self.reward is None:
             self.result = self._score()
-            self.reward = self.result["binary" if _SETTINGS["reward"] == "binary" else "shaped"]
+            mode = _SETTINGS["reward"]
+            if self.result[mode] is None:
+                raise rewards.TimingUnknown("strict_timed needs each call's generation and this episode has none "
+                                            f"({self.result['timing_grouping']}); use terminal or process, or mark "
+                                            "generations with _begin_generation()")
+            self.reward = self.result[mode]
         return self.reward
+
+    def _begin_generation(self) -> int:
+        """Mark that the calls from here on come from one new model generation (private: not exposed as a tool).
+        Only a driver that really knows the boundaries may call it; TRL's GRPO loop does not."""
+        self._generation = 1 if self._generation is None else self._generation + 1
+        return self._generation
 
     # ---- the eight tools ----------------------------------------------------------------------------------------
     def list_versions(self, resource_id: str) -> str:
@@ -160,8 +178,11 @@ class EvidenceLoopEnv:
         self.messages.append({"role": "assistant", "content": "",
                               "tool_calls": [{"type": "function", "function": {"name": name, "arguments": args}}]})
         self.messages.append({"role": "tool", "name": name, "content": observation_text(obs)})
-        self.events.append({"turn": turn, "kind": "tool_call", "tool": name, "args": args, "observation": obs,
-                            "status": "error" if "error" in obs else "ok"})
+        event = {"turn": turn, "kind": "tool_call", "tool": name, "args": args, "observation": obs,
+                 "status": "error" if "error" in obs else "ok"}
+        if self._generation is not None:
+            event["generation"] = self._generation
+        self.events.append(event)
         return observation_text(obs)
 
     # ---- scoring --------------------------------------------------------------------------------------------------
@@ -180,9 +201,12 @@ class EvidenceLoopEnv:
         assert self.task is not None
         private = _PRIVATE[self.task["task_id"]]
         trace = self._trace()
-        verdict = evaluate(trace, private, _SETTINGS["verifier"])
-        ret = episode_return(trace, private, verdict["task_success"])
-        return {"task_id": self.task["task_id"], "binary": float(verdict["task_success"]), "shaped": ret["return"],
+        s = rewards.score(trace, private, _SETTINGS["verifier"])
+        verdict, ret = s["verdict"], s["shaping"]
+        return {"task_id": self.task["task_id"], "binary": s["terminal"], "shaped": s["process"],
+                "terminal": s["terminal"], "process": s["process"], "strict_timed": s["strict_timed"],
+                "strict_success": s["strict_success"], "timing_grouping": s["timing"]["grouping"],
+                "timing_final_write": s["timing"]["final_write"], "timing_every_write": s["timing"]["every_write"],
                 "verifier_version": verdict["verifier_version"], "checks": verdict["checks"],
                 "failure": (verdict["failure"] or {}).get("primary"), "phi_end": ret["phi_end"],
                 "milestones": ret["milestones"], "penalties": ret["penalties"], "calls": len(self.events)}
@@ -223,6 +247,7 @@ def expert_episode(task_id: str, corruption: str | None = None, order: str = "fi
             turns.append({"role": "assistant", "content": final})
             break
         call = parsed.calls[0]
+        env._begin_generation()  # one call per assistant turn: each call is its own generation
         result = getattr(env, call["name"])(**call["arguments"])
         turns.append({"role": "assistant", "content": parsed.content or "",
                       "tool_calls": [{"type": "function", "function": {"name": call["name"], "arguments": call["arguments"]}}]})
